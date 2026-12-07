@@ -1,0 +1,11 @@
+plugins { id 'com.android.application' }
+
+def appVersion = file('../VERSION').text.trim()
+def parts = appVersion.tokenize('.')
+def versionCodeValue = parts[0].toInteger() * 10000 + parts[1].toInteger() * 100 + parts[2].toInteger()
+
+android { namespace 'com.auv.browser'; compileSdk 35
+    defaultConfig { applicationId 'com.auv.browser'; minSdk 23; targetSdk 35; versionCode versionCodeValue; versionName appVersion }
+}
+
+dependencies { implementation 'androidx.appcompat:appcompat:1.7.0'; implementation 'androidx.webkit:webkit:1.12.1'; implementation 'com.google.android.material:material:1.12.0' }
