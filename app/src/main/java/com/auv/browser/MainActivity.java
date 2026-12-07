@@ -11,10 +11,13 @@ public class MainActivity extends Activity {
   View fullscreen;
   private static final String HOME = "about:blank";
   private static final String SEARCH = "https://www.baidu.com/s?wd=";
-  private Button tabButton;
+  private ToolbarIcon tabButton;
+  private Button aiButton;
+  private FrameLayout startPage;
+  private EditText homeSearch;
   private ProgressBar progress;
-  private final int ink = 0xff202238;
-  private final int accent = 0xff5143a8;
+  private final int ink = 0xff182a27;
+  private final int accent = 0xff235e51;
 
   @Override public void onCreate(Bundle state) {
     super.onCreate(state);
@@ -58,7 +61,7 @@ public class MainActivity extends Activity {
 
   void build() {
     FrameLayout window = new FrameLayout(this);
-    window.setBackgroundColor(0xfffaf9ff);
+    window.setBackgroundColor(0xfffcfdfb);
     androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(window,(view,insets) -> {
       androidx.core.graphics.Insets edges = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()
           | androidx.core.view.WindowInsetsCompat.Type.displayCutout() | androidx.core.view.WindowInsetsCompat.Type.ime());
@@ -69,7 +72,7 @@ public class MainActivity extends Activity {
     window.addView(root,new FrameLayout.LayoutParams(-1,-1));
     LinearLayout page = new LinearLayout(this);
     page.setOrientation(LinearLayout.VERTICAL);
-    page.setBackgroundColor(0xfffaf9ff);
+    page.setBackgroundColor(0xfffcfdfb);
     LinearLayout top = new LinearLayout(this);
     top.setPadding(dp(12),dp(6),dp(10),0);
     top.setGravity(Gravity.CENTER_VERTICAL);
@@ -77,17 +80,19 @@ public class MainActivity extends Activity {
     address.setSingleLine();
     address.setTextSize(15);
     address.setTextColor(ink);
-    address.setHintTextColor(0xff565675);
+    address.setHintTextColor(0xff526660);
     address.setHint("搜索或输入网址");
     address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
     address.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
     address.setPadding(dp(16),0,dp(12),0);
-    address.setBackground(rounded(0xffeeedf7,20));
+    address.setBackground(rounded(0xffedf3ef,20));
+    top.addView(icon("search","搜索或输入网址",() -> focusSearch(address)),new LinearLayout.LayoutParams(dp(40),dp(48)));
     top.addView(address,new LinearLayout.LayoutParams(0,dp(44),1));
-    top.addView(control("前往","前往",this::load),new LinearLayout.LayoutParams(dp(54),dp(48)));
+    top.addView(icon("go","前往",this::load),new LinearLayout.LayoutParams(dp(54),dp(48)));
     page.addView(top);
 
-    status = tv("auv  ·  " + BuildConfig.VERSION_NAME);
+    status = tv("");
+    status.setVisibility(View.GONE);
     status.setTextColor(0xff55536e);
     status.setTextSize(12);
     page.addView(status,new LinearLayout.LayoutParams(-1,dp(23)));
@@ -101,20 +106,20 @@ public class MainActivity extends Activity {
 
     LinearLayout bar = new LinearLayout(this);
     bar.setPadding(dp(4),0,dp(4),0);
-    Button[] buttons = {
-        control("‹","后退",() -> { if(web.canGoBack()) web.goBack(); }),
-        control("›","前进",() -> { if(web.canGoForward()) web.goForward(); }),
-        control("↻","刷新",() -> web.reload()),
-        control("主页","主页",() -> showHome(web)),
-        control("标签","标签页",this::tabs),
-        control("书签","书签",this::bookmarks),
-        control("设置","设置",this::settings)
+    ToolbarIcon[] buttons = {
+        icon("back","后退",() -> { if(web.canGoBack()) web.goBack(); }),
+        icon("forward","前进",() -> { if(web.canGoForward()) web.goForward(); }),
+        icon("home","主页",() -> showHome(web)),
+        icon("tabs","标签页",this::tabs),
+        icon("menu","菜单",this::browserMenu)
     };
-    tabButton = buttons[4];
-    for (Button button : buttons) bar.addView(button,new LinearLayout.LayoutParams(0,dp(48),1));
+    tabButton = buttons[3];
+    for (ToolbarIcon button : buttons) bar.addView(button,new LinearLayout.LayoutParams(0,dp(52),1));
     page.addView(bar);
     root.addView(page,new FrameLayout.LayoutParams(-1,-1));
     Button ai = control("AI","auv AI",this::toggleAi);
+    aiButton = ai;
+    ai.setVisibility(prefs.getBoolean("ai.button",true) ? View.VISIBLE : View.GONE);
     ai.setTextColor(0xffffffff);
     ai.setBackground(rounded(accent,26));
     ai.setElevation(dp(4));
@@ -127,36 +132,116 @@ public class MainActivity extends Activity {
       load();
       return true;
     });
+    buildStartPage();
     restoreTabs();
     pages.setFocusableInTouchMode(true);
     pages.requestFocus();
   }
 
-  void showHome(WebView target) {
-    StringBuilder html = new StringBuilder("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>auv 主页</title><style>body{margin:0;background:#faf9ff;color:#202238;font:16px system-ui,sans-serif}main{max-width:32rem;margin:0 auto;padding:14vh 24px 32px}h1{margin:0 0 28px;font-size:64px;letter-spacing:-.08em;color:#5143a8}a{background:#eeedf7;color:#292341;text-decoration:none;padding:13px 16px;border-radius:15px;display:inline-block;margin:0 8px 10px 0}section{margin-top:25px}h2{font-size:15px}li{margin:8px 0;overflow-wrap:anywhere}li a{display:block}</style><main><h1>auv</h1><a href='https://www.baidu.com/'>百度</a><a href='https://www.bing.com/'>必应</a><a href='https://www.wikipedia.org/'>维基百科</a>");
-    ArrayList<String[]> entries = db.list("bookmarks");
-    if (!entries.isEmpty()) {
-      html.append("<section><h2>书签</h2><ul>");
-      for (int i=0;i<Math.min(6,entries.size());i++) {
-        String[] item = entries.get(i);
-        if (!http(item[1])) continue;
-        html.append("<li><a href=\"").append(android.text.TextUtils.htmlEncode(item[1])).append("\">")
-            .append(android.text.TextUtils.htmlEncode(item[0]==null ? item[1] : item[0])).append("</a></li>");
-      }
-      html.append("</ul></section>");
-    }
-    target.loadDataWithBaseURL(HOME,html.append("</main>").toString(),"text/html","UTF-8",HOME);
+  ToolbarIcon icon(String type, String label, Runnable action) {
+    return new ToolbarIcon(this, type, label, ink, action);
   }
 
-  void load() {
-    String input = address.getText().toString().trim();
+  void focusSearch(EditText field) {
+    field.requestFocus();
+    ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE))
+        .showSoftInput(field,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+  }
+
+  void buildStartPage() {
+    startPage = new FrameLayout(this);
+    startPage.setBackgroundColor(0xfffcfdfb);
+    startPage.setClickable(true);
+    LinearLayout group = new LinearLayout(this);
+    group.setOrientation(LinearLayout.VERTICAL);
+    group.setGravity(Gravity.CENTER_HORIZONTAL);
+    group.setPadding(dp(24),0,dp(24),0);
+    TextView wordmark = tv("auv");
+    wordmark.setTextColor(accent);
+    wordmark.setTextSize(72);
+    wordmark.setTypeface(android.graphics.Typeface.create("sans-serif-black", android.graphics.Typeface.NORMAL));
+    wordmark.setLetterSpacing(-0.07f);
+    group.addView(wordmark,new LinearLayout.LayoutParams(-1,dp(96)));
+
+    LinearLayout searchBox = new LinearLayout(this);
+    searchBox.setGravity(Gravity.CENTER_VERTICAL);
+    android.graphics.drawable.GradientDrawable outline = rounded(0xffffffff,28);
+    outline.setStroke(dp(1),0xffafc3b9);
+    searchBox.setBackground(outline);
+    homeSearch = new EditText(this);
+    homeSearch.setSingleLine();
+    homeSearch.setHint("搜索或输入网址");
+    homeSearch.setTextSize(15);
+    homeSearch.setTextColor(ink);
+    homeSearch.setHintTextColor(0xff526660);
+    homeSearch.setBackground(null);
+    homeSearch.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+    homeSearch.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+    searchBox.addView(icon("search","搜索",() -> focusSearch(homeSearch)),new LinearLayout.LayoutParams(dp(48),dp(52)));
+    searchBox.addView(homeSearch,new LinearLayout.LayoutParams(0,dp(52),1));
+    searchBox.addView(icon("go","打开搜索结果",() -> loadFrom(homeSearch)),new LinearLayout.LayoutParams(dp(48),dp(52)));
+    LinearLayout.LayoutParams searchSize = new LinearLayout.LayoutParams(-1,dp(54));
+    searchSize.topMargin = dp(12);
+    group.addView(searchBox,searchSize);
+    startPage.addView(group,new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER));
+    startPage.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+      group.setTranslationY(-Math.max(0,(b-t-dp(205))*0.12f));
+      int width = Math.min(r-l,dp(520));
+      if (width>0 && group.getLayoutParams().width!=width) {
+        FrameLayout.LayoutParams layout = (FrameLayout.LayoutParams)group.getLayoutParams();
+        layout.width=width;
+        group.setLayoutParams(layout);
+      }
+    });
+    homeSearch.setOnEditorActionListener((v,action,event) -> {
+      if (action != android.view.inputmethod.EditorInfo.IME_ACTION_GO) return false;
+      loadFrom(homeSearch);
+      return true;
+    });
+    pages.addView(startPage,new FrameLayout.LayoutParams(-1,-1));
+  }
+
+  void showHome(WebView target) {
+    target.loadUrl(HOME);
+    if (target==web) showStartPage(true);
+  }
+
+  void showStartPage(boolean show) {
+    startPage.setVisibility(show ? View.VISIBLE : View.GONE);
+    if (show) {
+      startPage.bringToFront();
+      if (!address.hasFocus()) address.setText("");
+    }
+  }
+
+  void browserMenu() {
+    String[] options={"刷新网页","书签","历史记录","下载","auv AI","设置"};
+    new AlertDialog.Builder(this).setTitle("auv").setItems(options,(d,i) -> {
+      switch(i) {
+        case 0: web.reload(); break;
+        case 1: bookmarks(); break;
+        case 2: history(); break;
+        case 3: downloads(); break;
+        case 4: toggleAi(); break;
+        case 5: settings(); break;
+      }
+    }).setNegativeButton("关闭",null).show();
+  }
+
+  void load() { loadFrom(address); }
+
+  void loadFrom(EditText field) {
+    String input = field.getText().toString().trim();
     if (input.isEmpty()) return;
+    ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE))
+        .hideSoftInputFromWindow(field.getWindowToken(),0);
+    field.clearFocus();
+    pages.requestFocus();
+    if (field == homeSearch) field.setText("");
+    showStartPage(false);
     if (input.matches("(?i)https?://.*")) web.loadUrl(input);
     else if (input.matches("[^\\s/]+\\.[^\\s]+")) web.loadUrl("https://" + input);
     else web.loadUrl(SEARCH + Uri.encode(input));
-    ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE))
-        .hideSoftInputFromWindow(address.getWindowToken(),0);
-    web.requestFocus();
   }
 
   void restoreTabs() {
@@ -184,7 +269,8 @@ public class MainActivity extends Activity {
     pages.addView(tab,new FrameLayout.LayoutParams(-1,-1));
     String url = tab.getUrl();
     address.setText(http(url) ? url : "");
-    tabButton.setText("标签 " + openTabs.size());
+    tabButton.setCount(openTabs.size());
+    showStartPage(url==null || HOME.equals(url));
     progress.setProgress(tab.getProgress());
     progress.setVisibility(tab.getProgress() < 100 ? View.VISIBLE : View.INVISIBLE);
   }
@@ -271,6 +357,9 @@ public class MainActivity extends Activity {
     @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
       return !http(request.getUrl().toString());
     }
+    @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap favicon) {
+      if (view==web) showStartPage(HOME.equals(url));
+    }
     @Override public void onPageFinished(WebView view,String u) {
       if (view == web && !address.hasFocus()) address.setText(http(u) ? u : "");
       if (http(u)) db.addHistory(view.getTitle(),u);
@@ -287,7 +376,7 @@ public class MainActivity extends Activity {
     String[] labels = new String[openTabs.size()];
     for (int i = 0; i < labels.length; i++) {
       WebView tab = openTabs.get(i);
-      labels[i] = tab.getTitle() == null ? "加载中" : tab.getTitle();
+      labels[i] = HOME.equals(tab.getUrl()) ? "主页" : tab.getTitle() == null ? "加载中" : tab.getTitle();
     }
     new AlertDialog.Builder(this).setTitle("标签页")
         .setSingleChoiceItems(labels,openTabs.indexOf(web),(d,w) -> { select(openTabs.get(w)); d.dismiss(); })
@@ -392,7 +481,7 @@ public class MainActivity extends Activity {
 
   void settings() {
     String[] names = {"AI 服务商","MCP 服务","历史记录","下载","页面内查找","分享网页",
-        "桌面网站","广告拦截 · " + (blocking ? "开启" : "关闭"),"检查更新 · " + BuildConfig.VERSION_NAME};
+        "桌面网站","广告拦截 · " + (blocking ? "开启" : "关闭"),"检查更新 · " + BuildConfig.VERSION_NAME, "AI 悬浮入口 · " + (aiButton.getVisibility()==View.VISIBLE ? "显示" : "隐藏")};
     new AlertDialog.Builder(this).setTitle("auv 设置").setItems(names,(d,w) -> {
       switch (w) {
         case 0: provider(); break;
@@ -416,6 +505,11 @@ public class MainActivity extends Activity {
           break;
         case 7: blocking=!blocking; prefs.edit().putBoolean("blocking",blocking).apply(); web.reload(); break;
         case 8: checkUpdate(true); break;
+        case 9:
+          boolean visible=aiButton.getVisibility()!=View.VISIBLE;
+          aiButton.setVisibility(visible?View.VISIBLE:View.GONE);
+          prefs.edit().putBoolean("ai.button",visible).apply();
+          break;
       }
     }).setNegativeButton("返回",null).show();
   }
@@ -697,6 +791,7 @@ public class MainActivity extends Activity {
         JSONObject asset=assets.optJSONObject(i);
         if (asset==null || !expected.equals(asset.optString("browser_download_url"))) continue;
         status.setText("auv  ·  " + tag + " 可更新");
+        status.setVisibility(View.VISIBLE);
         status.setOnClickListener(v -> checkUpdate(true));
         if (manual) new AlertDialog.Builder(this).setTitle("更新到 " + tag)
             .setMessage("下载完成后，在下载列表打开 APK，由 Android 安装器确认更新。")
