@@ -7,7 +7,7 @@ def versionCodeValue = parts[0].toInteger() * 10000 + parts[1].toInteger() * 100
 android { namespace 'com.auv.browser'; compileSdk 35
     buildFeatures { buildConfig true }
     defaultConfig { applicationId 'com.auv.browser'; minSdk 23; targetSdk 35; versionCode versionCodeValue; versionName appVersion }
-    signingConfigs { release { storeFile file(System.getProperty('user.home') + '/.android/debug.keystore'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' } }
+    signingConfigs { release { storeFile file(System.getenv('KS_FILE') ?: (System.getProperty('user.home') + '/.android/debug.keystore')); storePassword System.getenv('KS_PASS') ?: 'android'; keyAlias System.getenv('KEY_ALIAS') ?: 'androiddebugkey'; keyPassword System.getenv('KEY_PASS') ?: 'android' } }
     buildTypes { release { signingConfig signingConfigs.release; minifyEnabled false } }
 }
 
