@@ -10,11 +10,30 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
 final class ServiceClient {
+    // MCP may run on a private LAN endpoint (for example 192.168.x.x).
+    // Keep public AI endpoints HTTPS-only, but allow HTTP for private MCP hosts.
     static boolean https(String value) {
         try {
             URI uri = URI.create(value);
             return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null
                     && uri.getRawUserInfo() == null && uri.getRawFragment() == null;
+        } catch (IllegalArgumentException e) { return false; }
+    }
+
+    static boolean mcpEndpoint(String value) {
+        try {
+            URI uri = URI.create(value);
+            if (uri.getHost() == null || uri.getRawUserInfo() != null || uri.getRawFragment() != null) return false;
+            if ("https".equalsIgnoreCase(uri.getScheme())) return true;
+            if (!"http".equalsIgnoreCase(uri.getScheme())) return false;
+            String host = uri.getHost().toLowerCase(java.util.Locale.ROOT);
+            if (host.equals("localhost") || host.equals("[::1]")) return true;
+            if (!host.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}")) return false;
+            String[] octets = host.split("\\.");
+            int first = Integer.parseInt(octets[0]);
+            int second = Integer.parseInt(octets[1]);
+            return first == 127 || first == 10 || (first == 192 && second == 168)
+                    || (first == 172 && second >= 16 && second <= 31);
         } catch (IllegalArgumentException e) { return false; }
     }
 
@@ -55,7 +74,8 @@ final class ServiceClient {
     }
 
     private static JSONObject request(String endpoint, String token, JSONObject body, Mcp mcp, Integer id) throws Exception {
-        if (!https(endpoint)) throw new IOException("请输入有效的 HTTPS 地址");
+        if (!(mcp != null ? mcpEndpoint(endpoint) : https(endpoint)))
+            throw new IOException(mcp != null ? "请输入 HTTPS，或局域网 HTTP 地址" : "请输入有效的 HTTPS 地址");
         HttpURLConnection connection = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
         try {
             connection.setInstanceFollowRedirects(false);

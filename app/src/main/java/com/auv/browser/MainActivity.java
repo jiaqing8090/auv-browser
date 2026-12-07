@@ -21,6 +21,7 @@ public class MainActivity extends Activity {
   private ToolbarIcon searchIcon, goIcon;
   private int themeRequest;
   private TextView mcpStatus;
+  private TextView mcpInlineStatus;
   private int mcpCheck;
   private String mcpError;
   private final int ink = 0xff182a27;
@@ -148,7 +149,8 @@ public class MainActivity extends Activity {
           .setPositiveButton("重新连接",(d,w) -> checkMcp(true))
           .setNegativeButton("关闭",null).show();
     });
-    page.addView(mcpStatus,new LinearLayout.LayoutParams(-1,dp(32)));
+    // MCP status is shown inside the MCP settings dialog, not on the home page.
+    mcpStatus.setVisibility(View.GONE);
     root.addView(page,new FrameLayout.LayoutParams(-1,-1));
     Button ai = control("AI","auv AI",this::toggleAi);
     aiButton = ai;
@@ -505,21 +507,58 @@ public class MainActivity extends Activity {
         labels.add(title + (state == DownloadManager.STATUS_SUCCESSFUL ? " · 已完成" : state == DownloadManager.STATUS_FAILED ? " · 失败" : " · 等待或下载中"));
       }
     }
-    AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("下载").setNegativeButton("返回",null);
+    AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("下载")
+        .setNeutralButton("打开下载目录",(d,w) -> openDownloadFolder())
+        .setNegativeButton("返回",null);
     if (labels.isEmpty()) dialog.setMessage("暂无下载");
     else dialog.setItems(labels.toArray(new String[0]),(d,w) -> {
       long id = ids.get(w);
       Uri file = manager.getUriForDownloadedFile(id);
-      new AlertDialog.Builder(this).setTitle(labels.get(w))
+      TextView folder = tv("打开所在文件夹");
+      folder.setTextColor(accent);
+      folder.setMinHeight(dp(48));
+      AlertDialog details = new AlertDialog.Builder(this).setTitle(labels.get(w)).setView(folder)
           .setPositiveButton("打开",(x,y) -> {
             if (file == null) return;
             try { startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(file,manager.getMimeTypeForDownloadedFile(id)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)); }
             catch (ActivityNotFoundException e) { Toast.makeText(this,"没有可打开此文件的应用",0).show(); }
           }).setNeutralButton("移除",(x,y) -> new AlertDialog.Builder(this).setMessage("删除此下载记录及文件？")
               .setPositiveButton("删除",(a,b) -> manager.remove(id)).setNegativeButton("取消",null).show())
-          .setNegativeButton("返回",null).show();
+          .setNegativeButton("返回",null).create();
+      folder.setOnClickListener(v -> openDownloadFolder());
+      details.show();
     });
     dialog.show();
+  }
+
+  void openDownloadFolder() {
+    File directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+    if (directory == null) {
+      message("下载目录暂不可用");
+      return;
+    }
+    File[] files = directory.listFiles(File::isFile);
+    if (files == null) {
+      message("无法读取下载目录");
+      return;
+    }
+    Arrays.sort(files, (left,right) -> left.getName().compareToIgnoreCase(right.getName()));
+    String[] names = new String[files.length];
+    for (int i = 0; i < files.length; i++) names[i] = files[i].getName();
+    AlertDialog.Builder folder = new AlertDialog.Builder(this).setTitle("下载目录")
+        .setNegativeButton("关闭",null);
+    if (names.length == 0) folder.setMessage("文件夹为空");
+    else folder.setItems(names,(d,w) -> {
+      File file = files[w];
+      if (!file.isFile()) { message("文件已移除"); return; }
+      try {
+        Uri uri = androidx.core.content.FileProvider.getUriForFile(this,getPackageName()+".downloads",file);
+        startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(uri,getContentResolver().getType(uri))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+      } catch (ActivityNotFoundException e) { message("没有可打开此文件的应用"); }
+      catch (IllegalArgumentException | SecurityException e) { message("无法打开此文件"); }
+    });
+    folder.show();
   }
 
   void bookmarks() { new BookmarkPage(this).show(); }
@@ -688,21 +727,36 @@ public class MainActivity extends Activity {
   void serviceSettings(boolean mcp) {
     String prefix = mcp ? "mcp" : "ai";
     LinearLayout panel = form();
-    EditText endpoint = field(panel,mcp ? "MCP HTTPS 端点" : "API Base URL（含 /v1）",
+    EditText endpoint = field(panel,mcp ? "MCP 服务地址" : "API Base URL（含 /v1）",
         prefs.getString(prefix+".url",mcp ? "" : "https://api.openai.com/v1"),false);
     EditText model = mcp ? null : field(panel,"模型",prefs.getString("ai.model","gpt-4o-mini"),false);
     String saved = "";
     try { saved = SecretStore.get(prefs,prefix+".token"); } catch (Exception ignored) { }
     EditText token = field(panel,mcp ? "Bearer Token（可选）" : "API Key（可选）",saved,true);
+    TextView inlineStatus = null;
+    if (mcp) {
+      mcpInlineStatus = inlineStatus = tv("");
+      inlineStatus.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+      inlineStatus.setPadding(dp(4),dp(4),dp(4),dp(4));
+      inlineStatus.setOnClickListener(v -> checkMcp(true));
+      panel.addView(inlineStatus,0,new LinearLayout.LayoutParams(-1,dp(34)));
+      inlineStatus.setText(mcpStatus.getText());
+      inlineStatus.setTextColor(mcpStatus.getCurrentTextColor());
+      inlineStatus.setContentDescription(mcpError);
+    }
     AlertDialog dialog = new AlertDialog.Builder(this).setTitle(mcp ? "MCP 服务" : "OpenAI 兼容服务")
         .setView(panel).setPositiveButton("保存",null).setNegativeButton("取消",null)
         .setNeutralButton(mcp ? "查看工具" : "清除对话",(d,w) -> {
+
           if (mcp) discoverTools(); else resetChat();
         }).create();
     dialog.show();
     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
       String url=endpoint.getText().toString().trim();
-      if (!ServiceClient.https(url)) { endpoint.setError("请输入有效的 HTTPS 地址"); return; }
+      if (!(mcp ? ServiceClient.mcpEndpoint(url) : ServiceClient.https(url))) {
+        endpoint.setError(mcp ? "请输入 HTTPS，或局域网 HTTP 地址" : "请输入有效的 HTTPS 地址");
+        return;
+      }
       if (model != null && model.length()==0) { model.setError("请输入模型 ID"); return; }
       try {
         SharedPreferences.Editor change=prefs.edit().putString(prefix+".url",url);
@@ -741,8 +795,13 @@ public class MainActivity extends Activity {
   }
 
   void updateMcpStatus(String label,int color,String details) {
-    mcpStatus.setText("●  MCP " + label);
+    String text = "●  MCP " + label;
+    mcpStatus.setText(text);
     mcpStatus.setTextColor(color);
+    if (mcpInlineStatus != null) {
+      mcpInlineStatus.setText(text);
+      mcpInlineStatus.setTextColor(color);
+    }
     mcpError = details;
   }
 
