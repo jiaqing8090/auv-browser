@@ -35,11 +35,14 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           VERSION=$(cat VERSION)
-          APK=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n 1)
-          test -n "$APK"
+          APK=app/build/outputs/apk/release/app-release.apk
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          "$APKSIGNER" verify --print-certs "$APK" | tee "$RUNNER_TEMP/auv-certificate.txt"
+          grep -qi '32071d18378535c45fac194a538c1658aaaa561675546cdcc66e9a8924ea02f1' "$RUNNER_TEMP/auv-certificate.txt"
           TAG="v$VERSION"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber
+            echo "Release $TAG already exists. Increment VERSION to publish another APK."
           else
-            gh release create "$TAG" "$APK" --title "auv $VERSION" --generate-notes
+            cp "$APK" "auv-$VERSION.apk"
+            gh release create "$TAG" "auv-$VERSION.apk" --target "$GITHUB_SHA" --title "auv $VERSION" --generate-notes
           fi
