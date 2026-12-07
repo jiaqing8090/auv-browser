@@ -20,4 +20,6 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           VERSION=$(cat VERSION)
-          gh release create "v$VERSION" app/build/outputs/apk/release/app-release.apk --title "auv $VERSION" --generate-notes
+          APK=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n 1)
+          test -n "$APK"
+          gh release create "v$VERSION" "$APK" --title "auv $VERSION" --generate-notes
