@@ -9,22 +9,151 @@ public class MainActivity extends Activity {
   static final int PICK_FILE = 31;
   ValueCallback<Uri[]> fileChooser;
   View fullscreen;
-  String home="https://www.google.com";
-  public void onCreate(Bundle b){super.onCreate(b);db=new BrowserDb(this);adBlocker=new AdBlocker(this);prefs=getSharedPreferences("settings",0);blocking=prefs.getBoolean("blocking",true);build();checkUpdate(false);}
-  int dp(int n) { return Math.round(n*getResources().getDisplayMetrics().density); }
-  TextView tv(String s){TextView v=new TextView(this);v.setText(s);v.setTextSize(14);v.setGravity(Gravity.CENTER);v.setPadding(12,0,12,0);return v;}
-  void build(){root=new FrameLayout(this);LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);
-    LinearLayout top=new LinearLayout(this);top.setPadding(6,4,6,2);address=new EditText(this);address.setSingleLine();address.setHint("搜索或输入网址");address.setTextSize(15);top.addView(address,new LinearLayout.LayoutParams(0,dp(50),1));Button go=new Button(this);go.setText("前往");top.addView(go,new LinearLayout.LayoutParams(dp(70),dp(50)));page.addView(top);
-    LinearLayout actions=new LinearLayout(this);String[] names={"‹","›","↻","标签","书签","设置"};for(String n:names){TextView x=tv(n);actions.addView(x,new LinearLayout.LayoutParams(0,dp(44),1));if(n.equals("‹"))x.setOnClickListener(v->{if(web.canGoBack())web.goBack();});if(n.equals("›"))x.setOnClickListener(v->{if(web.canGoForward())web.goForward();});if(n.equals("↻"))x.setOnClickListener(v->web.reload());if(n.equals("标签"))x.setOnClickListener(v->tabs());if(n.equals("书签"))x.setOnClickListener(v->bookmarks());if(n.equals("设置"))x.setOnClickListener(v->settings());}page.addView(actions);
-    status=tv("auv  •  广告拦截开启");status.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);status.setTextColor(Color.DKGRAY);status.setText("auv  ·  " + BuildConfig.VERSION_NAME);page.addView(status,new LinearLayout.LayoutParams(-1,dp(24)));pages = new FrameLayout(this);
-    page.addView(pages,new LinearLayout.LayoutParams(-1,0,1));root.addView(page);
-    FloatingActionButton ai=new FloatingActionButton(this);ai.setImageResource(android.R.drawable.ic_dialog_info);ai.setContentDescription("auv AI");FrameLayout.LayoutParams ap=new FrameLayout.LayoutParams(dp(52),dp(52),Gravity.RIGHT|Gravity.BOTTOM);ap.setMargins(0,0,24,24);root.addView(ai,ap);ai.setOnClickListener(v->toggleAi());setContentView(root);go.setOnClickListener(v->load());address.setOnEditorActionListener((v,a,e)->{load();return true;});restoreTabs();}
+  private static final String HOME = "about:blank";
+  private static final String SEARCH = "https://www.baidu.com/s?wd=";
+  private Button tabButton;
+  private ProgressBar progress;
+  private final int ink = 0xff202238;
+  private final int accent = 0xff5143a8;
+
+  @Override public void onCreate(Bundle state) {
+    super.onCreate(state);
+    db = new BrowserDb(this);
+    adBlocker = new AdBlocker(this);
+    prefs = getSharedPreferences("settings", MODE_PRIVATE);
+    blocking = prefs.getBoolean("blocking",true);
+    build();
+    checkUpdate(false);
+  }
+
+  int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+
+  TextView tv(String text) {
+    TextView view = new TextView(this);
+    view.setText(text);
+    view.setTextSize(14);
+    view.setGravity(Gravity.CENTER);
+    return view;
+  }
+
+  android.graphics.drawable.GradientDrawable rounded(int color, int radius) {
+    android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
+    shape.setColor(color);
+    shape.setCornerRadius(dp(radius));
+    return shape;
+  }
+
+  Button control(String text,String label,Runnable action) {
+    Button button = new Button(this,null,android.R.attr.borderlessButtonStyle);
+    button.setText(text);
+    button.setTextColor(ink);
+    button.setTextSize(14);
+    button.setMinWidth(0);
+    button.setMinimumWidth(0);
+    button.setPadding(0,0,0,0);
+    button.setContentDescription(label);
+    button.setOnClickListener(v -> action.run());
+    return button;
+  }
+
+  void build() {
+    FrameLayout window = new FrameLayout(this);
+    window.setBackgroundColor(0xfffaf9ff);
+    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(window,(view,insets) -> {
+      androidx.core.graphics.Insets edges = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()
+          | androidx.core.view.WindowInsetsCompat.Type.displayCutout() | androidx.core.view.WindowInsetsCompat.Type.ime());
+      view.setPadding(edges.left,edges.top,edges.right,edges.bottom);
+      return insets;
+    });
+    root = new FrameLayout(this);
+    window.addView(root,new FrameLayout.LayoutParams(-1,-1));
+    LinearLayout page = new LinearLayout(this);
+    page.setOrientation(LinearLayout.VERTICAL);
+    page.setBackgroundColor(0xfffaf9ff);
+    LinearLayout top = new LinearLayout(this);
+    top.setPadding(dp(12),dp(6),dp(10),0);
+    top.setGravity(Gravity.CENTER_VERTICAL);
+    address = new EditText(this);
+    address.setSingleLine();
+    address.setTextSize(15);
+    address.setTextColor(ink);
+    address.setHintTextColor(0xff565675);
+    address.setHint("搜索或输入网址");
+    address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+    address.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+    address.setPadding(dp(16),0,dp(12),0);
+    address.setBackground(rounded(0xffeeedf7,20));
+    top.addView(address,new LinearLayout.LayoutParams(0,dp(44),1));
+    top.addView(control("前往","前往",this::load),new LinearLayout.LayoutParams(dp(54),dp(48)));
+    page.addView(top);
+
+    status = tv("auv  ·  " + BuildConfig.VERSION_NAME);
+    status.setTextColor(0xff55536e);
+    status.setTextSize(12);
+    page.addView(status,new LinearLayout.LayoutParams(-1,dp(23)));
+    progress = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+    progress.setMax(100);
+    progress.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));
+    progress.setVisibility(View.INVISIBLE);
+    page.addView(progress,new LinearLayout.LayoutParams(-1,dp(2)));
+    pages = new FrameLayout(this);
+    page.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
+
+    LinearLayout bar = new LinearLayout(this);
+    bar.setPadding(dp(4),0,dp(4),0);
+    Button[] buttons = {
+        control("‹","后退",() -> { if(web.canGoBack()) web.goBack(); }),
+        control("›","前进",() -> { if(web.canGoForward()) web.goForward(); }),
+        control("↻","刷新",() -> web.reload()),
+        control("主页","主页",() -> showHome(web)),
+        control("标签","标签页",this::tabs),
+        control("书签","书签",this::bookmarks),
+        control("设置","设置",this::settings)
+    };
+    tabButton = buttons[4];
+    for (Button button : buttons) bar.addView(button,new LinearLayout.LayoutParams(0,dp(48),1));
+    page.addView(bar);
+    root.addView(page,new FrameLayout.LayoutParams(-1,-1));
+    Button ai = control("AI","auv AI",this::toggleAi);
+    ai.setTextColor(0xffffffff);
+    ai.setBackground(rounded(accent,26));
+    ai.setElevation(dp(4));
+    FrameLayout.LayoutParams floating = new FrameLayout.LayoutParams(dp(52),dp(52),Gravity.RIGHT|Gravity.BOTTOM);
+    floating.setMargins(0,0,dp(16),dp(64));
+    root.addView(ai,floating);
+    setContentView(window);
+    address.setOnEditorActionListener((v,action,event) -> {
+      if (action != android.view.inputmethod.EditorInfo.IME_ACTION_GO) return false;
+      load();
+      return true;
+    });
+    restoreTabs();
+    pages.setFocusableInTouchMode(true);
+    pages.requestFocus();
+  }
+
+  void showHome(WebView target) {
+    StringBuilder html = new StringBuilder("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>auv 主页</title><style>body{margin:0;background:#faf9ff;color:#202238;font:16px system-ui,sans-serif}main{max-width:32rem;margin:0 auto;padding:14vh 24px 32px}h1{margin:0 0 28px;font-size:64px;letter-spacing:-.08em;color:#5143a8}a{background:#eeedf7;color:#292341;text-decoration:none;padding:13px 16px;border-radius:15px;display:inline-block;margin:0 8px 10px 0}section{margin-top:25px}h2{font-size:15px}li{margin:8px 0;overflow-wrap:anywhere}li a{display:block}</style><main><h1>auv</h1><a href='https://www.baidu.com/'>百度</a><a href='https://www.bing.com/'>必应</a><a href='https://www.wikipedia.org/'>维基百科</a>");
+    ArrayList<String[]> entries = db.list("bookmarks");
+    if (!entries.isEmpty()) {
+      html.append("<section><h2>书签</h2><ul>");
+      for (int i=0;i<Math.min(6,entries.size());i++) {
+        String[] item = entries.get(i);
+        if (!http(item[1])) continue;
+        html.append("<li><a href=\"").append(android.text.TextUtils.htmlEncode(item[1])).append("\">")
+            .append(android.text.TextUtils.htmlEncode(item[0]==null ? item[1] : item[0])).append("</a></li>");
+      }
+      html.append("</ul></section>");
+    }
+    target.loadDataWithBaseURL(HOME,html.append("</main>").toString(),"text/html","UTF-8",HOME);
+  }
+
   void load() {
     String input = address.getText().toString().trim();
     if (input.isEmpty()) return;
     if (input.matches("(?i)https?://.*")) web.loadUrl(input);
     else if (input.matches("[^\\s/]+\\.[^\\s]+")) web.loadUrl("https://" + input);
-    else web.loadUrl("https://www.google.com/search?q=" + Uri.encode(input));
+    else web.loadUrl(SEARCH + Uri.encode(input));
     ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE))
         .hideSoftInputFromWindow(address.getWindowToken(),0);
     web.requestFocus();
@@ -36,13 +165,13 @@ public class MainActivity extends Activity {
       JSONArray saved = new JSONArray(prefs.getString("tabs", "[]"));
       for (int i = 0; i < saved.length() && i < 16; i++) newTab(saved.getString(i));
     } catch (JSONException ignored) { }
-    if (openTabs.isEmpty()) newTab(home);
+    if (openTabs.isEmpty()) newTab(HOME);
     else select(openTabs.get(Math.min(openTabs.size() - 1, selected)));
   }
 
   void saveTabs() {
     JSONArray saved = new JSONArray();
-    for (WebView tab : openTabs) saved.put(tab.getUrl() != null ? tab.getUrl() : home);
+    for (WebView tab : openTabs) saved.put(tab.getUrl() != null ? tab.getUrl() : HOME);
     prefs.edit().putString("tabs", saved.toString()).putInt("selected", Math.max(0, openTabs.indexOf(web))).apply();
   }
 
@@ -53,7 +182,11 @@ public class MainActivity extends Activity {
     web = tab;
     web.onResume();
     pages.addView(tab,new FrameLayout.LayoutParams(-1,-1));
-    address.setText(tab.getUrl());
+    String url = tab.getUrl();
+    address.setText(http(url) ? url : "");
+    tabButton.setText("标签 " + openTabs.size());
+    progress.setProgress(tab.getProgress());
+    progress.setVisibility(tab.getProgress() < 100 ? View.VISIBLE : View.INVISIBLE);
   }
 
   void newTab(String destination) {
@@ -69,6 +202,12 @@ public class MainActivity extends Activity {
     CookieManager.getInstance().setAcceptThirdPartyCookies(tab,false);
     tab.setWebViewClient(new Client());
     tab.setWebChromeClient(new WebChromeClient() {
+      @Override public void onProgressChanged(WebView view,int value) {
+        if (view == web) {
+          progress.setProgress(value);
+          progress.setVisibility(value < 100 ? View.VISIBLE : View.INVISIBLE);
+        }
+      }
       @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
         if (fileChooser != null) fileChooser.onReceiveValue(null);
         fileChooser = callback;
@@ -100,7 +239,8 @@ public class MainActivity extends Activity {
     });
     openTabs.add(tab);
     select(tab);
-    tab.loadUrl(http(destination) ? destination : home);
+    if (http(destination)) tab.loadUrl(destination);
+    else showHome(tab);
   }
 
   WebChromeClient.CustomViewCallback fullCallback;
@@ -132,7 +272,7 @@ public class MainActivity extends Activity {
       return !http(request.getUrl().toString());
     }
     @Override public void onPageFinished(WebView view,String u) {
-      if (view == web && !address.hasFocus()) address.setText(u);
+      if (view == web && !address.hasFocus()) address.setText(http(u) ? u : "");
       if (http(u)) db.addHistory(view.getTitle(),u);
     }
     @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request) {
@@ -151,7 +291,7 @@ public class MainActivity extends Activity {
     }
     new AlertDialog.Builder(this).setTitle("标签页")
         .setSingleChoiceItems(labels,openTabs.indexOf(web),(d,w) -> { select(openTabs.get(w)); d.dismiss(); })
-        .setPositiveButton("新建",(d,w) -> newTab(home)).setNeutralButton("关闭当前",(d,w) -> closeTab())
+        .setPositiveButton("新建",(d,w) -> newTab(HOME)).setNeutralButton("关闭当前",(d,w) -> closeTab())
         .setNegativeButton("返回",null).show();
   }
 
@@ -162,7 +302,7 @@ public class MainActivity extends Activity {
     pages.removeView(closing);
     web = null;
     closing.destroy();
-    if (openTabs.isEmpty()) newTab(home);
+    if (openTabs.isEmpty()) newTab(HOME);
     else select(openTabs.get(Math.min(index,openTabs.size()-1)));
   }
 
@@ -474,10 +614,10 @@ public class MainActivity extends Activity {
     send.setText("发送");
     panel.addView(send);
     int width=Math.min(dp(340),root.getWidth()-dp(20));
-    int height=Math.min(dp(400),Math.max(dp(220),root.getHeight()*2/3));
+    int height=Math.min(dp(400),Math.max(dp(220),root.getHeight()/2));
     root.addView(panel,new FrameLayout.LayoutParams(width,height,Gravity.TOP|Gravity.LEFT));
     panel.setX(panelX<0?root.getWidth()-width-dp(10):Math.min(panelX,root.getWidth()-width));
-    panel.setY(panelY<0?dp(92):Math.min(panelY,Math.max(0,root.getHeight()-height)));
+    panel.setY(panelY<0?dp(86):Math.min(panelY,Math.max(0,root.getHeight()-height)));
     title.setOnTouchListener(new View.OnTouchListener() {
       float offsetX,offsetY;
       public boolean onTouch(View view,android.view.MotionEvent event) {
