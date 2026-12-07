@@ -1,0 +1,117 @@
+package com.auv.browser;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+
+final class ServiceClient {
+    static boolean https(String value) {
+        try {
+            URI uri = URI.create(value);
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null
+                    && uri.getRawUserInfo() == null && uri.getRawFragment() == null;
+        } catch (IllegalArgumentException e) { return false; }
+    }
+
+    static String chat(String base, String token, String model, JSONArray turns) throws Exception {
+        if (URI.create(base).getRawQuery() != null) throw new IOException("AI 基础地址不能带查询参数");
+        JSONObject body = new JSONObject().put("model", model).put("messages", turns);
+        return request(base.replaceAll("/+$", "") + "/chat/completions", token, body, null, null)
+                .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
+    }
+
+    static final class Mcp {
+        final String endpoint, token;
+        String session;
+        String protocol;
+        int id;
+
+        Mcp(String endpoint, String token) { this.endpoint = endpoint; this.token = token; }
+
+        void connect() throws Exception {
+            JSONObject result = call("initialize", new JSONObject().put("protocolVersion", "2025-11-25")
+                    .put("capabilities", new JSONObject())
+                    .put("clientInfo", new JSONObject().put("name", "auv").put("version", BuildConfig.VERSION_NAME)));
+            protocol = result.getString("protocolVersion");
+            request(endpoint, token, new JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"), this, null);
+        }
+
+        JSONObject call(String method, JSONObject params) throws Exception {
+            int requestId = ++id;
+            JSONObject response = request(endpoint, token, new JSONObject().put("jsonrpc", "2.0")
+                    .put("id", requestId).put("method", method).put("params", params), this, requestId);
+            if (response.has("error")) throw new IOException(response.getJSONObject("error").optString("message", "MCP 请求失败"));
+            return response.getJSONObject("result");
+        }
+    }
+
+    static JSONObject get(String endpoint) throws Exception {
+        return request(endpoint, "", null, null, null);
+    }
+
+    private static JSONObject request(String endpoint, String token, JSONObject body, Mcp mcp, Integer id) throws Exception {
+        if (!https(endpoint)) throw new IOException("请输入有效的 HTTPS 地址");
+        HttpURLConnection connection = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(12000);
+            connection.setReadTimeout(45000);
+            connection.setRequestProperty("Accept", mcp == null ? "application/json" : "application/json, text/event-stream");
+            if (!token.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + token);
+            if (mcp != null) {
+                if (mcp.protocol != null) connection.setRequestProperty("MCP-Protocol-Version", mcp.protocol);
+                if (mcp.session != null) connection.setRequestProperty("Mcp-Session-Id", mcp.session);
+            }
+            if (body != null) {
+                connection.setRequestMethod("POST");
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                try (java.io.OutputStream output = connection.getOutputStream()) {
+                    output.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            int code = connection.getResponseCode();
+            if (code < 200 || code >= 300) {
+                if (mcp != null && (code == 401 || code == 403)) throw new IOException("HTTP " + code + "，请检查令牌及服务权限");
+                if (mcp != null && (code == 404 || code == 405 || (code >= 300 && code < 400))) {
+                    throw new IOException("HTTP " + code + "，请填写最终的 Streamable HTTP MCP 端点");
+                }
+                throw new IOException("HTTP " + code);
+            }
+            if (mcp != null) {
+                String session = connection.getHeaderField("Mcp-Session-Id");
+                if (session != null) mcp.session = session;
+                if (id == null) return new JSONObject();
+            }
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
+                StringBuilder data = new StringBuilder();
+                String type = connection.getContentType();
+                boolean events = type != null && type.regionMatches(true,0,"text/event-stream",0,"text/event-stream".length());
+                String line;
+                int total = 0;
+                while ((line = reader.readLine()) != null) {
+                    total += line.length() + 1;
+                    if (total > 2_000_000) throw new IOException("服务响应过大");
+                    if (!events) data.append(line).append('\n');
+                    else if (line.startsWith("data:")) data.append(line.substring(5)).append('\n');
+                    else if (line.isEmpty() && data.length() > 0) {
+                        JSONObject event = new JSONObject(data.toString());
+                        if (event.optInt("id", -1) == id) return event;
+                        data.setLength(0);
+                    }
+                }
+                if (!events) return new JSONObject(data.toString());
+                if (data.length() > 0) {
+                    JSONObject event = new JSONObject(data.toString());
+                    if (event.optInt("id", -1) == id) return event;
+                }
+                throw new IOException("MCP 响应流已关闭，未收到请求结果");
+            }
+        } finally { connection.disconnect(); }
+    }
+}

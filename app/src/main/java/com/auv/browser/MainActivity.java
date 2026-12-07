@@ -1,0 +1,973 @@
+package com.auv.browser;
+
+import android.app.*;import android.os.*;import android.content.*;import android.graphics.Color;import android.net.Uri;import android.view.*;import android.webkit.*;import android.widget.*;import android.text.InputType;import com.google.android.material.floatingactionbutton.FloatingActionButton;import java.io.*;import java.util.*;import org.json.*;
+
+public class MainActivity extends Activity {
+  FrameLayout root; WebView web; EditText address; TextView status; BrowserDb db; AdBlocker adBlocker; LinearLayout aiPanel; SharedPreferences prefs;
+  FrameLayout pages;
+  final ArrayList<WebView> openTabs = new ArrayList<>();
+  static final int PICK_FILE = 31;
+  ValueCallback<Uri[]> fileChooser;
+  View fullscreen;
+  private static final String HOME = "about:blank";
+  private static final String SEARCH = "https://www.baidu.com/s?wd=";
+  private ToolbarIcon tabButton;
+  private Button aiButton;
+  private FrameLayout startPage;
+  private EditText homeSearch;
+  private ProgressBar progress;
+  private View statusSurface;
+  private LinearLayout top;
+  private ToolbarIcon searchIcon, goIcon;
+  private int themeRequest;
+  private TextView mcpStatus;
+  private int mcpCheck;
+  private String mcpError;
+  private final int ink = 0xff182a27;
+  private final int accent = 0xff235e51;
+
+  @Override public void onCreate(Bundle state) {
+    super.onCreate(state);
+    db = new BrowserDb(this);
+    adBlocker = new AdBlocker(this);
+    prefs = getSharedPreferences("settings", MODE_PRIVATE);
+    blocking = prefs.getBoolean("blocking",true);
+    build();
+    checkMcp(false);
+    checkUpdate(false);
+  }
+
+  int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+
+  TextView tv(String text) {
+    TextView view = new TextView(this);
+    view.setText(text);
+    view.setTextSize(14);
+    view.setGravity(Gravity.CENTER);
+    return view;
+  }
+
+  android.graphics.drawable.GradientDrawable rounded(int color, int radius) {
+    android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
+    shape.setColor(color);
+    shape.setCornerRadius(dp(radius));
+    return shape;
+  }
+
+  Button control(String text,String label,Runnable action) {
+    Button button = new Button(this,null,android.R.attr.borderlessButtonStyle);
+    button.setText(text);
+    button.setTextColor(ink);
+    button.setTextSize(14);
+    button.setMinWidth(0);
+    button.setMinimumWidth(0);
+    button.setPadding(0,0,0,0);
+    button.setContentDescription(label);
+    button.setOnClickListener(v -> action.run());
+    return button;
+  }
+
+  void build() {
+    FrameLayout window = new FrameLayout(this);
+    window.setBackgroundColor(0xfffcfdfb);
+    statusSurface = new View(this);
+    window.setClipToPadding(false);
+    window.addView(statusSurface,new FrameLayout.LayoutParams(-1,0));
+    androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(),false);
+    getWindow().setStatusBarColor(Color.TRANSPARENT);
+    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(window,(view,insets) -> {
+      androidx.core.graphics.Insets edges = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()
+          | androidx.core.view.WindowInsetsCompat.Type.displayCutout() | androidx.core.view.WindowInsetsCompat.Type.ime());
+      view.setPadding(edges.left,edges.top,edges.right,edges.bottom);
+      ViewGroup.LayoutParams surface = statusSurface.getLayoutParams();
+      if (surface.height != edges.top) {
+        surface.height = edges.top;
+        statusSurface.setLayoutParams(surface);
+      }
+      statusSurface.setTranslationY(-edges.top);
+      return insets;
+    });
+    root = new FrameLayout(this);
+    window.addView(root,new FrameLayout.LayoutParams(-1,-1));
+    LinearLayout page = new LinearLayout(this);
+    page.setOrientation(LinearLayout.VERTICAL);
+    page.setBackgroundColor(0xfffcfdfb);
+    top = new LinearLayout(this);
+    top.setPadding(dp(12),dp(6),dp(10),0);
+    top.setGravity(Gravity.CENTER_VERTICAL);
+    address = new EditText(this);
+    address.setSingleLine();
+    address.setTextSize(15);
+    address.setTextColor(ink);
+    address.setHintTextColor(0xff526660);
+    address.setHint("搜索或输入网址");
+    address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+    address.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+    address.setPadding(dp(16),0,dp(12),0);
+    address.setBackground(rounded(0xffedf3ef,20));
+    searchIcon = icon("search","搜索或输入网址",() -> focusSearch(address));
+    goIcon = icon("go","前往",this::load);
+    top.addView(searchIcon,new LinearLayout.LayoutParams(dp(40),dp(48)));
+    top.addView(address,new LinearLayout.LayoutParams(0,dp(44),1));
+    top.addView(goIcon,new LinearLayout.LayoutParams(dp(54),dp(48)));
+    page.addView(top);
+
+    status = tv("");
+    status.setVisibility(View.GONE);
+    status.setTextColor(0xff55536e);
+    status.setTextSize(12);
+    page.addView(status,new LinearLayout.LayoutParams(-1,dp(23)));
+    progress = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+    progress.setMax(100);
+    progress.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));
+    progress.setVisibility(View.INVISIBLE);
+    page.addView(progress,new LinearLayout.LayoutParams(-1,dp(2)));
+    pages = new FrameLayout(this);
+    page.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
+
+    LinearLayout bar = new LinearLayout(this);
+    bar.setPadding(dp(4),0,dp(4),0);
+    ToolbarIcon[] buttons = {
+        icon("back","后退",() -> { if(web.canGoBack()) web.goBack(); }),
+        icon("forward","前进",() -> { if(web.canGoForward()) web.goForward(); }),
+        icon("home","主页",() -> showHome(web)),
+        icon("tabs","标签页",this::tabs),
+        icon("menu","菜单",this::browserMenu)
+    };
+    tabButton = buttons[3];
+    for (ToolbarIcon button : buttons) bar.addView(button,new LinearLayout.LayoutParams(0,dp(52),1));
+    page.addView(bar);
+    mcpStatus = tv("");
+    mcpStatus.setTextSize(12);
+    mcpStatus.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+    mcpStatus.setPadding(dp(14),0,dp(14),0);
+    mcpStatus.setOnClickListener(v -> {
+      String details = mcpError;
+      new AlertDialog.Builder(this).setTitle(mcpStatus.getText()).setMessage(details)
+          .setNeutralButton("MCP 设置",(d,w) -> mcp())
+          .setPositiveButton("重新连接",(d,w) -> checkMcp(true))
+          .setNegativeButton("关闭",null).show();
+    });
+    page.addView(mcpStatus,new LinearLayout.LayoutParams(-1,dp(32)));
+    root.addView(page,new FrameLayout.LayoutParams(-1,-1));
+    Button ai = control("AI","auv AI",this::toggleAi);
+    aiButton = ai;
+    ai.setVisibility(prefs.getBoolean("ai.button",true) ? View.VISIBLE : View.GONE);
+    ai.setTextColor(0xffffffff);
+    ai.setBackground(rounded(accent,26));
+    ai.setElevation(dp(4));
+    FrameLayout.LayoutParams floating = new FrameLayout.LayoutParams(dp(52),dp(52),Gravity.RIGHT|Gravity.BOTTOM);
+    floating.setMargins(0,0,dp(16),dp(64));
+    root.addView(ai,floating);
+    setContentView(window);
+    address.setOnEditorActionListener((v,action,event) -> {
+      if (action != android.view.inputmethod.EditorInfo.IME_ACTION_GO) return false;
+      load();
+      return true;
+    });
+    buildStartPage();
+    restoreTabs();
+    pages.setFocusableInTouchMode(true);
+    pages.requestFocus();
+  }
+
+  ToolbarIcon icon(String type, String label, Runnable action) {
+    return new ToolbarIcon(this, type, label, ink, action);
+  }
+
+  void focusSearch(EditText field) {
+    field.requestFocus();
+    ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE))
+        .showSoftInput(field,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+  }
+
+  void buildStartPage() {
+    startPage = new FrameLayout(this);
+    startPage.setBackgroundColor(0xfffcfdfb);
+    startPage.setClickable(true);
+    LinearLayout group = new LinearLayout(this);
+    group.setOrientation(LinearLayout.VERTICAL);
+    group.setGravity(Gravity.CENTER_HORIZONTAL);
+    group.setPadding(dp(24),0,dp(24),0);
+    TextView wordmark = tv("auv");
+    wordmark.setTextColor(accent);
+    wordmark.setTextSize(72);
+    wordmark.setTypeface(android.graphics.Typeface.create("sans-serif-black", android.graphics.Typeface.NORMAL));
+    wordmark.setLetterSpacing(-0.07f);
+    group.addView(wordmark,new LinearLayout.LayoutParams(-1,dp(96)));
+
+    LinearLayout searchBox = new LinearLayout(this);
+    searchBox.setGravity(Gravity.CENTER_VERTICAL);
+    android.graphics.drawable.GradientDrawable outline = rounded(0xffffffff,28);
+    outline.setStroke(dp(1),0xffafc3b9);
+    searchBox.setBackground(outline);
+    homeSearch = new EditText(this);
+    homeSearch.setSingleLine();
+    homeSearch.setHint("搜索或输入网址");
+    homeSearch.setTextSize(15);
+    homeSearch.setTextColor(ink);
+    homeSearch.setHintTextColor(0xff526660);
+    homeSearch.setBackground(null);
+    homeSearch.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+    homeSearch.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+    searchBox.addView(icon("search","搜索",() -> focusSearch(homeSearch)),new LinearLayout.LayoutParams(dp(48),dp(52)));
+    searchBox.addView(homeSearch,new LinearLayout.LayoutParams(0,dp(52),1));
+    searchBox.addView(icon("go","打开搜索结果",() -> loadFrom(homeSearch)),new LinearLayout.LayoutParams(dp(48),dp(52)));
+    LinearLayout.LayoutParams searchSize = new LinearLayout.LayoutParams(-1,dp(54));
+    searchSize.topMargin = dp(12);
+    group.addView(searchBox,searchSize);
+    startPage.addView(group,new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER));
+    startPage.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+      group.setTranslationY(-Math.max(0,(b-t-dp(205))*0.12f));
+      int width = Math.min(r-l,dp(520));
+      if (width>0 && group.getLayoutParams().width!=width) {
+        FrameLayout.LayoutParams layout = (FrameLayout.LayoutParams)group.getLayoutParams();
+        layout.width=width;
+        group.setLayoutParams(layout);
+      }
+    });
+    homeSearch.setOnEditorActionListener((v,action,event) -> {
+      if (action != android.view.inputmethod.EditorInfo.IME_ACTION_GO) return false;
+      loadFrom(homeSearch);
+      return true;
+    });
+    pages.addView(startPage,new FrameLayout.LayoutParams(-1,-1));
+  }
+
+  void showHome(WebView target) {
+    target.loadUrl(HOME);
+    if (target==web) {
+      themeRequest++;
+      applyPageColor(0xfffcfdfb);
+      showStartPage(true);
+    }
+  }
+
+  void showStartPage(boolean show) {
+    startPage.setVisibility(show ? View.VISIBLE : View.GONE);
+    if (show) {
+      startPage.bringToFront();
+      if (!address.hasFocus()) address.setText("");
+    }
+  }
+
+  void browserMenu() {
+    String[] options={"刷新网页","书签","历史记录","下载","auv AI","设置","开发者工具"};
+    new AlertDialog.Builder(this).setTitle("auv").setItems(options,(d,i) -> {
+      switch(i) {
+        case 0: web.reload(); break;
+        case 1: bookmarks(); break;
+        case 2: history(); break;
+        case 3: downloads(); break;
+        case 4: toggleAi(); break;
+        case 5: settings(); break;
+        case 6: developerTools(); break;
+      }
+    }).setNegativeButton("关闭",null).show();
+  }
+
+  void load() { loadFrom(address); }
+
+  void loadFrom(EditText field) {
+    String input = field.getText().toString().trim();
+    if (input.isEmpty()) return;
+    ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE))
+        .hideSoftInputFromWindow(field.getWindowToken(),0);
+    field.clearFocus();
+    pages.requestFocus();
+    if (field == homeSearch) field.setText("");
+    showStartPage(false);
+    if (input.matches("(?i)https?://.*")) web.loadUrl(input);
+    else if (input.matches("[^\\s/]+\\.[^\\s]+")) web.loadUrl("https://" + input);
+    else web.loadUrl(SEARCH + Uri.encode(input));
+  }
+
+  void restoreTabs() {
+    int selected = prefs.getInt("selected",0);
+    try {
+      JSONArray saved = new JSONArray(prefs.getString("tabs", "[]"));
+      for (int i = 0; i < saved.length() && i < 16; i++) newTab(saved.getString(i));
+    } catch (JSONException ignored) { }
+    if (openTabs.isEmpty()) newTab(HOME);
+    else select(openTabs.get(Math.min(openTabs.size() - 1, selected)));
+  }
+
+  void saveTabs() {
+    JSONArray saved = new JSONArray();
+    for (WebView tab : openTabs) saved.put(tab.getUrl() != null ? tab.getUrl() : HOME);
+    prefs.edit().putString("tabs", saved.toString()).putInt("selected", Math.max(0, openTabs.indexOf(web))).apply();
+  }
+
+  @Override protected void onPause() { saveTabs(); super.onPause(); }
+
+  void select(WebView tab) {
+    if (web != null) { web.onPause(); pages.removeView(web); }
+    web = tab;
+    web.onResume();
+    pages.addView(tab,new FrameLayout.LayoutParams(-1,-1));
+    String url = tab.getUrl();
+    address.setText(http(url) ? url : "");
+    tabButton.setCount(openTabs.size());
+    showStartPage(url==null || HOME.equals(url));
+    applyPageColor(0xfffcfdfb);
+    if (http(url)) readPageColor(tab,url);
+    progress.setProgress(tab.getProgress());
+    progress.setVisibility(tab.getProgress() < 100 ? View.VISIBLE : View.INVISIBLE);
+  }
+
+  void newTab(String destination) { newTab(destination,true); }
+
+  void newTab(String destination,boolean foreground) {
+    if (openTabs.size() >= 16) { Toast.makeText(this,"最多打开 16 个标签",0).show(); return; }
+    WebView tab = new WebView(this);
+    WebSettings settings = tab.getSettings();
+    settings.setJavaScriptEnabled(true);
+    settings.setDomStorageEnabled(true);
+    settings.setBuiltInZoomControls(true);
+    settings.setDisplayZoomControls(false);
+    settings.setAllowFileAccess(false);
+    settings.setAllowContentAccess(false);
+    configureDesktop(tab,prefs.getBoolean("desktop",false));
+    CookieManager.getInstance().setAcceptThirdPartyCookies(tab,false);
+    tab.setWebViewClient(new Client());
+    tab.setWebChromeClient(new WebChromeClient() {
+      @Override public void onProgressChanged(WebView view,int value) {
+        if (view == web) {
+          progress.setProgress(value);
+          progress.setVisibility(value < 100 ? View.VISIBLE : View.INVISIBLE);
+        }
+      }
+      @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+        if (fileChooser != null) fileChooser.onReceiveValue(null);
+        fileChooser = callback;
+        try { startActivityForResult(params.createIntent(), PICK_FILE); }
+        catch (ActivityNotFoundException e) { fileChooser = null; return false; }
+        return true;
+      }
+      @Override public void onShowCustomView(View view, CustomViewCallback callback) {
+        if (fullscreen != null) { callback.onCustomViewHidden(); return; }
+        fullscreen = view;
+        fullCallback = callback;
+        root.addView(view, new FrameLayout.LayoutParams(-1,-1));
+      }
+      @Override public void onHideCustomView() { closeFullscreen(); }
+    });
+    tab.setDownloadListener((u,ua,cd,m,l) -> new AlertDialog.Builder(this).setTitle("下载文件")
+        .setMessage(URLUtil.guessFileName(u,cd,m)).setNegativeButton("取消",null)
+        .setPositiveButton("下载",(d,w) -> download(u,ua,cd,m,null)).show());
+    tab.setOnLongClickListener(v -> {
+      WebView.HitTestResult hit = tab.getHitTestResult();
+      String link = hit.getExtra();
+      if (!http(link)) return false;
+      new AlertDialog.Builder(this).setItems(new String[]{"在新标签打开","复制链接","分享链接"},(d,w) -> {
+        if (w == 0) newTab(link);
+        if (w == 1) ((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("链接",link));
+        if (w == 2) share(link);
+      }).show();
+      return true;
+    });
+    openTabs.add(tab);
+    if (foreground || web == null) select(tab);
+    else tabButton.setCount(openTabs.size());
+    if (http(destination)) tab.loadUrl(destination);
+    else showHome(tab);
+  }
+
+  WebChromeClient.CustomViewCallback fullCallback;
+  void closeFullscreen() {
+    if (fullscreen == null) return;
+    root.removeView(fullscreen);
+    fullscreen = null;
+    WebChromeClient.CustomViewCallback done = fullCallback;
+    fullCallback = null;
+    done.onCustomViewHidden();
+  }
+
+  @Override protected void onActivityResult(int request,int result,Intent data) {
+    super.onActivityResult(request,result,data);
+    if (request == PICK_FILE && fileChooser != null) {
+      fileChooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));
+      fileChooser = null;
+    }
+  }
+
+  static boolean http(String u) {
+    if (u == null) return false;
+    String scheme = Uri.parse(u).getScheme();
+    return "https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme);
+  }
+
+  class Client extends WebViewClient {
+    @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+      return !http(request.getUrl().toString());
+    }
+    @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap favicon) {
+      if (view==web) {
+        themeRequest++;
+        applyPageColor(0xfffcfdfb);
+        showStartPage(HOME.equals(url));
+      }
+    }
+    @Override public void onPageFinished(WebView view,String u) {
+      if (view == web && !address.hasFocus()) address.setText(http(u) ? u : "");
+      if (http(u)) {
+        if (prefs.getBoolean("desktop",false) && u.equals(view.getUrl())) {
+          view.evaluateJavascript("(() => { const head = document.head; if (!head) return; "
+              + "let viewport = head.querySelector('meta[name=viewport i]'); "
+              + "if (!viewport) { viewport = document.createElement('meta'); viewport.name = 'viewport'; head.appendChild(viewport); } "
+              + "viewport.content = 'width=980'; })()",null);
+        }
+        db.addHistory(view.getTitle(),u);
+        if (view == web) {
+          readPageColor(view,u);
+          int initial = themeRequest;
+          view.postDelayed(() -> {
+            if (initial == themeRequest && !isDestroyed()) readPageColor(view,u);
+          },750);
+        }
+      }
+    }
+    @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request) {
+      if (!request.isForMainFrame() && blocking && adBlocker.block(request.getUrl().getHost())) {
+        return new WebResourceResponse("text/plain","utf-8",new ByteArrayInputStream(new byte[0]));
+      }
+      return null;
+    }
+  }
+
+  void tabs() {
+    String[] labels = new String[openTabs.size()];
+    for (int i = 0; i < labels.length; i++) {
+      WebView tab = openTabs.get(i);
+      labels[i] = HOME.equals(tab.getUrl()) ? "主页" : tab.getTitle() == null ? "加载中" : tab.getTitle();
+    }
+    new AlertDialog.Builder(this).setTitle("标签页")
+        .setSingleChoiceItems(labels,openTabs.indexOf(web),(d,w) -> { select(openTabs.get(w)); d.dismiss(); })
+        .setPositiveButton("新建",(d,w) -> newTab(HOME)).setNeutralButton("关闭当前",(d,w) -> closeTab())
+        .setNegativeButton("返回",null).show();
+  }
+
+  void closeTab() {
+    int index = openTabs.indexOf(web);
+    WebView closing = web;
+    openTabs.remove(index);
+    pages.removeView(closing);
+    web = null;
+    closing.destroy();
+    if (openTabs.isEmpty()) newTab(HOME);
+    else select(openTabs.get(Math.min(index,openTabs.size()-1)));
+  }
+
+  @Override public void onBackPressed() {
+    if (fullscreen != null) closeFullscreen();
+    else if (aiPanel != null) toggleAi();
+    else if (web.canGoBack()) web.goBack();
+    else super.onBackPressed();
+  }
+
+  @Override protected void onDestroy() {
+    pages.removeAllViews();
+    for (WebView tab : openTabs) tab.destroy();
+    network.shutdownNow();
+    db.close();
+    super.onDestroy();
+  }
+
+  void share(String link) {
+    startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,link),"分享网页"));
+  }
+
+  volatile boolean blocking = true;
+  void download(String url,String agent,String disposition,String mime,String updateName) {
+    if (!http(url)) { Toast.makeText(this,"此链接无法交给系统下载",0).show(); return; }
+    try {
+      String name = updateName == null ? URLUtil.guessFileName(url,disposition,mime) : updateName;
+      DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+      request.setTitle(name).setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+      if (mime != null) request.setMimeType(mime);
+      if (agent != null) request.addRequestHeader("User-Agent",agent);
+      request.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS,name);
+      ((DownloadManager)getSystemService(DOWNLOAD_SERVICE)).enqueue(request);
+      Toast.makeText(this,"下载已开始，可在下载列表查看",0).show();
+    } catch (RuntimeException e) { Toast.makeText(this,"无法开始下载",0).show(); }
+  }
+
+  void downloads() {
+    DownloadManager manager = (DownloadManager)getSystemService(DOWNLOAD_SERVICE);
+    ArrayList<Long> ids = new ArrayList<>();
+    ArrayList<String> labels = new ArrayList<>();
+    try (android.database.Cursor rows = manager.query(new DownloadManager.Query())) {
+      while (rows != null && rows.moveToNext()) {
+        long id = rows.getLong(rows.getColumnIndexOrThrow(DownloadManager.COLUMN_ID));
+        int state = rows.getInt(rows.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+        String title = rows.getString(rows.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE));
+        ids.add(id);
+        labels.add(title + (state == DownloadManager.STATUS_SUCCESSFUL ? " · 已完成" : state == DownloadManager.STATUS_FAILED ? " · 失败" : " · 等待或下载中"));
+      }
+    }
+    AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("下载").setNegativeButton("返回",null);
+    if (labels.isEmpty()) dialog.setMessage("暂无下载");
+    else dialog.setItems(labels.toArray(new String[0]),(d,w) -> {
+      long id = ids.get(w);
+      Uri file = manager.getUriForDownloadedFile(id);
+      new AlertDialog.Builder(this).setTitle(labels.get(w))
+          .setPositiveButton("打开",(x,y) -> {
+            if (file == null) return;
+            try { startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(file,manager.getMimeTypeForDownloadedFile(id)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)); }
+            catch (ActivityNotFoundException e) { Toast.makeText(this,"没有可打开此文件的应用",0).show(); }
+          }).setNeutralButton("移除",(x,y) -> new AlertDialog.Builder(this).setMessage("删除此下载记录及文件？")
+              .setPositiveButton("删除",(a,b) -> manager.remove(id)).setNegativeButton("取消",null).show())
+          .setNegativeButton("返回",null).show();
+    });
+    dialog.show();
+  }
+
+  void bookmarks() { new BookmarkPage(this).show(); }
+
+  void history() {
+    ArrayList<String[]> items = db.list("history");
+    String[] labels = new String[items.size()];
+    for (int i=0;i<labels.length;i++) {
+      String[] item=items.get(i);
+      labels[i]=(item[0]==null || item[0].isEmpty() ? item[1] : item[0]+"\n"+item[1]);
+    }
+    AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("历史记录").setNegativeButton("返回",null);
+    if (labels.length == 0) dialog.setMessage("暂无记录");
+    else dialog.setItems(labels,(d,w) -> web.loadUrl(items.get(w)[1]));
+    dialog.setNeutralButton("清除",(d,w) -> new AlertDialog.Builder(this).setMessage("清除浏览历史？")
+        .setPositiveButton("清除",(x,y) -> db.getWritableDatabase().delete("history",null,null)).setNegativeButton("取消",null).show());
+    dialog.show();
+  }
+
+  void settings() {
+    String[] names = {"AI 服务商","MCP 服务","历史记录","下载","页面内查找","分享网页",
+        "电脑模式 · " + (prefs.getBoolean("desktop",false) ? "开启" : "关闭"),"开发者工具","广告拦截 · " + (blocking ? "开启" : "关闭"),"检查更新 · " + BuildConfig.VERSION_NAME, "AI 悬浮入口 · " + (aiButton.getVisibility()==View.VISIBLE ? "显示" : "隐藏")};
+    new AlertDialog.Builder(this).setTitle("auv 设置").setItems(names,(d,w) -> {
+      switch (w) {
+        case 0: provider(); break;
+        case 1: mcp(); break;
+        case 2: history(); break;
+        case 3: downloads(); break;
+        case 4:
+          EditText query = new EditText(this);
+          new AlertDialog.Builder(this).setTitle("页面内查找").setView(query)
+              .setPositiveButton("查找",(x,y) -> { web.findAllAsync(query.getText().toString()); findControls(); })
+              .setNegativeButton("取消",null).show();
+          break;
+        case 5: if (web.getUrl()!=null) share(web.getUrl()); break;
+        case 6: setDesktopMode(!prefs.getBoolean("desktop",false)); break;
+        case 7: developerTools(); break;
+        case 8: blocking=!blocking; prefs.edit().putBoolean("blocking",blocking).apply(); web.reload(); break;
+        case 9: checkUpdate(true); break;
+        case 10:
+          boolean visible=aiButton.getVisibility()!=View.VISIBLE;
+          aiButton.setVisibility(visible?View.VISIBLE:View.GONE);
+          prefs.edit().putBoolean("ai.button",visible).apply();
+          break;
+      }
+    }).setNegativeButton("返回",null).show();
+  }
+
+  void readPageColor(WebView tab,String url) {
+    if (tab != web || !url.equals(tab.getUrl())) return;
+    int request = ++themeRequest;
+    tab.evaluateJavascript(PageTheme.READ_COLOR,raw -> {
+      if (isDestroyed() || request != themeRequest || web != tab || !url.equals(tab.getUrl())) return;
+      if (raw != null && raw.matches("\"#[0-9a-fA-F]{6}\"")) {
+        applyPageColor(Color.parseColor(raw.substring(1,8)));
+      }
+    });
+  }
+
+  void applyPageColor(int color) {
+    boolean darkIcons = androidx.core.graphics.ColorUtils.calculateLuminance(color) > 0.179;
+    int foreground = darkIcons ? Color.BLACK : Color.WHITE;
+    top.setBackgroundColor(color);
+    statusSurface.setBackgroundColor(color);
+    status.setBackgroundColor(color);
+    status.setTextColor(foreground);
+    searchIcon.setIconColor(foreground);
+    goIcon.setIconColor(foreground);
+    address.setBackground(rounded(androidx.core.graphics.ColorUtils.blendARGB(color,foreground,0.10f),20));
+    address.setTextColor(foreground);
+    address.setHintTextColor(foreground);
+    androidx.core.view.WindowCompat.getInsetsController(getWindow(),statusSurface)
+        .setAppearanceLightStatusBars(darkIcons);
+  }
+
+  void configureDesktop(WebView tab,boolean enabled) {
+    WebSettings settings = tab.getSettings();
+    settings.setUseWideViewPort(enabled);
+    settings.setLoadWithOverviewMode(enabled);
+    settings.setSupportZoom(true);
+    String agent = WebSettings.getDefaultUserAgent(this);
+    if (enabled) {
+      agent = agent.replaceFirst("\\([^)]*Android[^)]*\\)","(X11; Linux x86_64)")
+          .replace(" Mobile Safari/"," Safari/").replaceFirst(" Version/[^ ]+","");
+    }
+    settings.setUserAgentString(enabled ? agent : null);
+    tab.setInitialScale(0);
+  }
+
+  void setDesktopMode(boolean enabled) {
+    prefs.edit().putBoolean("desktop",enabled).apply();
+    for (WebView tab : openTabs) {
+      configureDesktop(tab,enabled);
+      if (http(tab.getUrl())) tab.reload();
+    }
+  }
+
+  void developerTools() {
+    String[] items={"查看网页源码","执行 JavaScript","WebView 调试开关"};
+    new AlertDialog.Builder(this).setTitle("开发者工具").setItems(items,(d,w)->{
+      if (w==0) web.evaluateJavascript("document.documentElement.outerHTML", raw -> showSource(raw));
+      else if (w==1) {
+        EditText input=new EditText(this); input.setSingleLine(false); input.setHint("例如 document.title");
+        new AlertDialog.Builder(this).setTitle("执行 JavaScript").setView(input).setPositiveButton("执行",(x,y)->web.evaluateJavascript(input.getText().toString(),r->showSource(r))).setNegativeButton("取消",null).show();
+      } else { boolean enabled=!prefs.getBoolean("webview.debug",false); prefs.edit().putBoolean("webview.debug",enabled).apply(); WebView.setWebContentsDebuggingEnabled(enabled); Toast.makeText(this,"WebView 调试："+(enabled?"开启":"关闭"),0).show(); }
+    }).setNegativeButton("返回",null).show();
+  }
+
+  void showSource(String raw) {
+    String text=raw;
+    if (text!=null && text.length()>=2 && text.startsWith("\"")) try { text=new org.json.JSONTokener(text).nextValue().toString(); } catch(Exception ignored) {}
+    TextView out=new TextView(this); out.setText(text==null?"":text); out.setTextIsSelectable(true); out.setTextSize(11); out.setPadding(dp(12),dp(8),dp(12),dp(8));
+    ScrollView scroll=new ScrollView(this); scroll.addView(out);
+    new AlertDialog.Builder(this).setTitle("源码 / 结果").setView(scroll).setPositiveButton("复制",(d,w)->((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("源码",out.getText()))).setNegativeButton("关闭",null).show();
+  }
+
+  void findControls() {
+    WebView tab = web;
+    AlertDialog dialog = new AlertDialog.Builder(this).setTitle("页面内查找")
+        .setNeutralButton("上一处",null).setPositiveButton("下一处",null).setNegativeButton("结束",null).create();
+    dialog.setOnDismissListener(d -> tab.clearMatches());
+    dialog.show();
+    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> tab.findNext(false));
+    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> tab.findNext(true));
+  }
+
+  LinearLayout form() {
+    LinearLayout panel = new LinearLayout(this);
+    panel.setOrientation(LinearLayout.VERTICAL);
+    panel.setPadding(dp(18),dp(8),dp(18),dp(8));
+    return panel;
+  }
+
+  EditText field(LinearLayout panel,String hint,String saved,boolean secret) {
+    EditText input = new EditText(this);
+    input.setHint(hint);
+    input.setText(saved);
+    input.setSingleLine();
+    if (secret) input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    panel.addView(input);
+    return input;
+  }
+
+  interface Task<T> { T run() throws Exception; }
+  interface Result<T> { void accept(T value); }
+  final java.util.concurrent.ExecutorService network = java.util.concurrent.Executors.newFixedThreadPool(3);
+
+  <T> java.util.concurrent.Future<?> request(Task<T> task,Result<T> success,Result<String> failure) {
+    return network.submit(() -> {
+      try {
+        T result=task.run();
+        runOnUiThread(() -> { if (!isDestroyed() && !isFinishing()) success.accept(result); });
+      } catch (Exception e) {
+        String message;
+        if (e instanceof java.net.SocketTimeoutException) message = "连接或响应超时";
+        else if (e instanceof java.net.UnknownHostException) message = "无法解析服务地址";
+        else if (e instanceof javax.net.ssl.SSLException) message = "HTTPS 握手失败，请检查服务证书";
+        else message = e instanceof IOException && e.getMessage() != null ? e.getMessage() : "响应格式或服务配置有误";
+        runOnUiThread(() -> { if (!isDestroyed() && !isFinishing()) failure.accept(message); });
+      }
+    });
+  }
+
+  void message(String text) { Toast.makeText(this,text,Toast.LENGTH_LONG).show(); }
+
+  void serviceSettings(boolean mcp) {
+    String prefix = mcp ? "mcp" : "ai";
+    LinearLayout panel = form();
+    EditText endpoint = field(panel,mcp ? "MCP HTTPS 端点" : "API Base URL（含 /v1）",
+        prefs.getString(prefix+".url",mcp ? "" : "https://api.openai.com/v1"),false);
+    EditText model = mcp ? null : field(panel,"模型",prefs.getString("ai.model","gpt-4o-mini"),false);
+    String saved = "";
+    try { saved = SecretStore.get(prefs,prefix+".token"); } catch (Exception ignored) { }
+    EditText token = field(panel,mcp ? "Bearer Token（可选）" : "API Key（可选）",saved,true);
+    AlertDialog dialog = new AlertDialog.Builder(this).setTitle(mcp ? "MCP 服务" : "OpenAI 兼容服务")
+        .setView(panel).setPositiveButton("保存",null).setNegativeButton("取消",null)
+        .setNeutralButton(mcp ? "查看工具" : "清除对话",(d,w) -> {
+          if (mcp) discoverTools(); else resetChat();
+        }).create();
+    dialog.show();
+    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+      String url=endpoint.getText().toString().trim();
+      if (!ServiceClient.https(url)) { endpoint.setError("请输入有效的 HTTPS 地址"); return; }
+      if (model != null && model.length()==0) { model.setError("请输入模型 ID"); return; }
+      try {
+        SharedPreferences.Editor change=prefs.edit().putString(prefix+".url",url);
+        if (model != null) change.putString("ai.model",model.getText().toString().trim()).remove("key");
+        SecretStore.put(change,prefix+".token",token.getText().toString().trim());
+        change.apply();
+        if (!mcp) resetChat();
+        dialog.dismiss();
+        if (mcp) checkMcp(true);
+      } catch (Exception e) { message("无法安全保存凭据"); }
+    });
+  }
+
+  void provider() { serviceSettings(false); }
+  void mcp() { serviceSettings(true); }
+
+  void checkMcp(boolean manual) {
+    int check = ++mcpCheck;
+    String url = prefs.getString("mcp.url","");
+    if (url.isEmpty()) {
+      updateMcpStatus("未连接",0xffa52630,"请先保存 MCP 服务地址。");
+      return;
+    }
+    updateMcpStatus("连接中",0xff535e59,"正在与 MCP 服务握手。");
+    request(() -> {
+      ServiceClient.Mcp connection = new ServiceClient.Mcp(url,SecretStore.get(prefs,"mcp.token"));
+      connection.connect();
+      return true;
+    }, connected -> {
+      if (check == mcpCheck) updateMcpStatus("已连接",0xff176144,"最近一次 MCP 握手成功。");
+    }, error -> {
+      if (check != mcpCheck) return;
+      updateMcpStatus("未连接",0xffa52630,error);
+      if (manual) message("MCP 连接失败：" + error);
+    });
+  }
+
+  void updateMcpStatus(String label,int color,String details) {
+    mcpStatus.setText("●  MCP " + label);
+    mcpStatus.setTextColor(color);
+    mcpError = details;
+  }
+
+  void discoverTools() {
+    String url=prefs.getString("mcp.url","");
+    if (url.isEmpty()) { message("请先保存 MCP 服务地址"); return; }
+    int check = ++mcpCheck;
+    updateMcpStatus("连接中",0xff535e59,"正在读取 MCP 工具列表。");
+    request(() -> {
+      ServiceClient.Mcp connection = new ServiceClient.Mcp(url,SecretStore.get(prefs,"mcp.token"));
+      connection.connect();
+      JSONArray tools=new JSONArray();
+      String cursor=null;
+      do {
+        JSONObject params=new JSONObject();
+        if (cursor!=null) params.put("cursor",cursor);
+        JSONObject result=connection.call("tools/list",params);
+        JSONArray batch=result.getJSONArray("tools");
+        for (int i=0;i<batch.length() && tools.length()<200;i++) tools.put(batch.getJSONObject(i));
+        String next=result.optString("nextCursor","");
+        if (next.equals(cursor)) break;
+        cursor=next.isEmpty()?null:next;
+      } while (cursor!=null && tools.length()<200);
+      return tools;
+    }, tools -> {
+      if (check != mcpCheck) return;
+      updateMcpStatus("已连接",0xff176144,"已成功读取 MCP 工具列表。");
+      showTools(url,tools);
+    }, error -> {
+      if (check != mcpCheck) return;
+      updateMcpStatus("未连接",0xffa52630,error);
+      message("读取 MCP 工具失败：" + error);
+    });
+  }
+
+  void showTools(String url,JSONArray tools) {
+    String[] names=new String[tools.length()];
+    for (int i=0;i<names.length;i++) names[i]=tools.optJSONObject(i).optString("name");
+    AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("MCP 工具").setNegativeButton("关闭",null);
+    if (names.length==0) dialog.setMessage("服务没有提供工具");
+    else dialog.setItems(names,(d,w) -> toolDetails(url,tools.optJSONObject(w)));
+    dialog.show();
+  }
+
+  void toolDetails(String url,JSONObject tool) {
+    LinearLayout panel=form();
+    TextView details=new TextView(this);
+    details.setText(tool.optString("description")+"\n\n"+tool.optString("inputSchema"));
+    panel.addView(details);
+    EditText args=new EditText(this);
+    args.setHint("JSON 参数");
+    args.setText("{}");
+    panel.addView(args);
+    ScrollView scroll=new ScrollView(this);
+    scroll.addView(panel);
+    new AlertDialog.Builder(this).setTitle(tool.optString("name")).setView(scroll).setNegativeButton("取消",null)
+        .setPositiveButton("核对参数",(d,w) -> {
+          try {
+            JSONObject input=new JSONObject(args.getText().toString());
+            String name=tool.getString("name");
+            new AlertDialog.Builder(this).setTitle("执行 MCP 工具？").setMessage(url+"\n"+name+"\n\n"+input.toString(2))
+                .setNegativeButton("取消",null).setPositiveButton("执行一次",(x,y) -> {
+                  if (!url.equals(prefs.getString("mcp.url",""))) return;
+                  request(() -> {
+                    ServiceClient.Mcp connection=new ServiceClient.Mcp(url,SecretStore.get(prefs,"mcp.token"));
+                    connection.connect();
+                    return connection.call("tools/call",new JSONObject().put("name",name).put("arguments",input));
+                  }, result -> new AlertDialog.Builder(this).setTitle("工具结果").setMessage(result.toString())
+                      .setPositiveButton("关闭",null).show(),this::message);
+                }).show();
+          } catch (JSONException e) { message("参数必须是 JSON 对象"); }
+        }).show();
+  }
+
+  JSONArray conversation=new JSONArray();
+  String transcript="";
+  java.util.concurrent.Future<?> chatRequest;
+  int chatGeneration;
+  float panelX=-1, panelY=-1;
+
+  void resetChat() {
+    conversation=new JSONArray();
+    transcript="";
+    if (aiPanel!=null) toggleAi();
+  }
+
+  void toggleAi() {
+    if (aiPanel!=null) {
+      chatGeneration++;
+      if (chatRequest!=null) chatRequest.cancel(true);
+      root.removeView(aiPanel);
+      aiPanel=null;
+      return;
+    }
+    aiPanel=form();
+    android.graphics.drawable.GradientDrawable surface=new android.graphics.drawable.GradientDrawable();
+    surface.setColor(0xfff7f5ff);
+    surface.setCornerRadius(dp(22));
+    aiPanel.setBackground(surface);
+    aiPanel.setElevation(dp(12));
+    LinearLayout panel=aiPanel;
+    LinearLayout header=new LinearLayout(this);
+    TextView title=tv("auv AI");
+    title.setTextColor(0xff231a39);
+    header.addView(title,new LinearLayout.LayoutParams(0,dp(46),1));
+    Button close=new Button(this);
+    close.setText("关闭");
+    header.addView(close);
+    close.setOnClickListener(v -> toggleAi());
+    panel.addView(header);
+    ScrollView scroll=new ScrollView(this);
+    TextView output=new TextView(this);
+    output.setTextColor(0xff231a39);
+    output.setTextIsSelectable(true);
+    output.setText(transcript);
+    scroll.addView(output);
+    panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+    CheckBox include=new CheckBox(this);
+    include.setText("附上当前页正文");
+    include.setTextColor(0xff231a39);
+    panel.addView(include);
+    EditText question=field(panel,"输入问题","",false);
+    question.setTextColor(0xff231a39);
+    question.setHintTextColor(0xff605770);
+    Button send=new Button(this);
+    send.setText("发送");
+    panel.addView(send);
+    int width=Math.min(dp(340),root.getWidth()-dp(20));
+    int height=Math.min(dp(400),Math.max(dp(220),root.getHeight()/2));
+    root.addView(panel,new FrameLayout.LayoutParams(width,height,Gravity.TOP|Gravity.LEFT));
+    panel.setX(panelX<0?root.getWidth()-width-dp(10):Math.min(panelX,root.getWidth()-width));
+    panel.setY(panelY<0?dp(86):Math.min(panelY,Math.max(0,root.getHeight()-height)));
+    title.setOnTouchListener(new View.OnTouchListener() {
+      float offsetX,offsetY;
+      public boolean onTouch(View view,android.view.MotionEvent event) {
+        if (event.getAction()==android.view.MotionEvent.ACTION_DOWN) {
+          offsetX=event.getRawX()-panel.getX(); offsetY=event.getRawY()-panel.getY();
+        } else if (event.getAction()==android.view.MotionEvent.ACTION_MOVE) {
+          panelX=Math.max(0,Math.min(event.getRawX()-offsetX,root.getWidth()-panel.getWidth()));
+          panelY=Math.max(0,Math.min(event.getRawY()-offsetY,root.getHeight()-panel.getHeight()));
+          panel.setX(panelX); panel.setY(panelY);
+        } else if (event.getAction()==android.view.MotionEvent.ACTION_UP) view.performClick();
+        return true;
+      }
+    });
+    send.setOnClickListener(v -> {
+      String text=question.getText().toString().trim();
+      if (text.isEmpty()) return;
+      if (prefs.getString("ai.url","").isEmpty()) { provider(); return; }
+      if (include.isChecked()) {
+        WebView source=web;
+        String pageUrl=source.getUrl();
+        new AlertDialog.Builder(this).setTitle("发送网页正文？")
+            .setMessage("当前页可见正文将发送至\n"+prefs.getString("ai.url", ""))
+            .setNegativeButton("取消",null).setPositiveButton("发送",(d,w) -> {
+              send.setEnabled(false);
+              source.evaluateJavascript("(()=>{const n=document.querySelector('article,main')||document.body;return (n?.innerText||'').slice(0,12000)})()", raw -> {
+                if (aiPanel!=panel) return;
+                if (web!=source || !java.util.Objects.equals(pageUrl,source.getUrl())) { send.setEnabled(true); return; }
+                String body="";
+                try { body=String.valueOf(new JSONTokener(raw).nextValue()); } catch (Exception ignored) { }
+                ask(text,text+"\n\n以下是供分析的网页正文：\n"+body,question,output,scroll,send);
+              });
+            }).show();
+      } else ask(text,text,question,output,scroll,send);
+    });
+  }
+
+  void ask(String visible,String prompt,EditText question,TextView output,ScrollView scroll,Button send) {
+    int generation=++chatGeneration;
+    send.setEnabled(false);
+    question.setText("");
+    output.setText(transcript+"你："+visible+"\n\n正在生成…");
+    scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+    String url=prefs.getString("ai.url","");
+    String model=prefs.getString("ai.model","");
+    try {
+      JSONArray turns=new JSONArray(conversation.toString());
+      turns.put(new JSONObject().put("role","user").put("content",prompt));
+      chatRequest=request(() -> ServiceClient.chat(url,SecretStore.get(prefs,"ai.token"),model,turns),response -> {
+        if (chatGeneration!=generation) return;
+        try {
+          turns.put(new JSONObject().put("role","assistant").put("content",response));
+          while(turns.length()>16) { turns.remove(0); turns.remove(0); }
+          conversation=turns;
+        } catch (JSONException ignored) { }
+        transcript=(transcript+"你："+visible+"\n\nauv AI："+response+"\n\n");
+        if (transcript.length()>32000) transcript=transcript.substring(transcript.length()-32000);
+        output.setText(transcript);
+        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        send.setEnabled(true);
+      }, error -> {
+        if (chatGeneration!=generation) return;
+        output.setText(transcript+"请求失败："+error);
+        question.setText(visible);
+        send.setEnabled(true);
+      });
+    } catch (JSONException e) { send.setEnabled(true); }
+  }
+
+  void checkUpdate(boolean manual) {
+    request(() -> ServiceClient.get("https://api.github.com/repos/jiaqing8090/auv-browser/releases/latest"), release -> {
+      String tag=release.optString("tag_name");
+      if (versionCode(tag)<=BuildConfig.VERSION_CODE) { if (manual) message("当前已是最新版本"); return; }
+      JSONArray assets=release.optJSONArray("assets");
+      String filename="auv-"+tag.substring(1)+".apk";
+      String expected="https://github.com/jiaqing8090/auv-browser/releases/download/"+tag+"/"+filename;
+      for (int i=0;assets!=null && i<assets.length();i++) {
+        JSONObject asset=assets.optJSONObject(i);
+        if (asset==null || !expected.equals(asset.optString("browser_download_url"))) continue;
+        status.setText("auv  ·  " + tag + " 可更新");
+        status.setVisibility(View.VISIBLE);
+        status.setOnClickListener(v -> checkUpdate(true));
+        if (manual) new AlertDialog.Builder(this).setTitle("更新到 " + tag)
+            .setMessage("下载完成后，在下载列表打开 APK，由 Android 安装器确认更新。")
+            .setNegativeButton("取消",null).setPositiveButton("下载",(d,w) -> download(expected,null,null,"application/vnd.android.package-archive",filename)).show();
+        return;
+      }
+      if (manual) message("发现新版本，APK 尚未发布");
+    },error -> { if (manual) message("检查更新失败："+error); });
+  }
+
+  static int versionCode(String tag) {
+    if (!tag.matches("v[0-9]{1,4}\\.[0-9]{1,2}\\.[0-9]{1,2}")) return -1;
+    String[] parts=tag.substring(1).split("\\.");
+    return Integer.parseInt(parts[0])*10000+Integer.parseInt(parts[1])*100+Integer.parseInt(parts[2]);
+  }
+}
