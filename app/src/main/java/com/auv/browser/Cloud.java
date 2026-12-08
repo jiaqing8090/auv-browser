@@ -1,0 +1,173 @@
+package com.auv.browser;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+import org.json.*;
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** 账号与云同步：注册、登录、书签双向合并。 */
+final class Cloud {
+  static final String DEFAULT_BASE = "";
+  private static final Handler handler = new Handler(Looper.getMainLooper());
+  private static final AtomicBoolean syncing = new AtomicBoolean(false);
+  private static volatile String lastError = "";
+
+  interface Callback {
+    void ok(JSONObject body);
+    void fail(String message);
+  }
+
+  static SharedPreferences prefs(Context c) {
+    return c.getSharedPreferences("settings", Context.MODE_PRIVATE);
+  }
+
+  static String base(Context c) {
+    String url = prefs(c).getString("cloud.url", DEFAULT_BASE);
+    return url == null ? "" : url.replaceAll("/+$", "");
+  }
+
+  static void setBase(Context c, String url) {
+    prefs(c).edit().putString("cloud.url", url.replaceAll("/+$", "")).apply();
+  }
+
+  static String token(Context c) {
+    try { return SecretStore.get(prefs(c), "cloud.token"); } catch (Exception e) { return ""; }
+  }
+
+  static String user(Context c) {
+    return prefs(c).getString("cloud.user", "");
+  }
+
+  static boolean loggedIn(Context c) {
+    return !token(c).isEmpty() && !base(c).isEmpty();
+  }
+
+  static void saveSession(Context c, String token, String username) {
+    SharedPreferences.Editor edit = prefs(c).edit().putString("cloud.user", username);
+    try { SecretStore.put(edit, "cloud.token", token); } catch (Exception ignored) {}
+    edit.apply();
+  }
+
+  static void clearSession(Context c) {
+    SharedPreferences.Editor edit = prefs(c).edit().remove("cloud.user");
+    try { SecretStore.put(edit, "cloud.token", ""); } catch (Exception ignored) {}
+    edit.apply();
+  }
+
+  static String lastError() { return lastError; }
+
+  // ---------------- 网络
+
+  private static JSONObject request(Context c, String path, String token, JSONObject body, int timeout) throws Exception {
+    String url = base(c) + path;
+    if (base(c).isEmpty()) throw new IOException("还没设置云服务地址");
+    HttpURLConnection connection = (HttpURLConnection) URI.create(url).toURL().openConnection();
+    try {
+      connection.setConnectTimeout(12000);
+      connection.setReadTimeout(timeout);
+      connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+      if (!token.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + token);
+      if (body != null) {
+        connection.setRequestMethod("POST");
+        connection.setDoOutput(true);
+        try (OutputStream out = connection.getOutputStream()) {
+          out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+      }
+      int code = connection.getResponseCode();
+      StringBuilder raw = new StringBuilder();
+      InputStream stream = code >= 400 ? connection.getErrorStream() : connection.getInputStream();
+      if (stream != null) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+          String line;
+          while ((line = reader.readLine()) != null) raw.append(line);
+        }
+      }
+      if (raw.length() > 4_000_000) throw new IOException("服务响应过大");
+      JSONObject reply;
+      try { reply = new JSONObject(raw.length() == 0 ? "{}" : raw.toString()); }
+      catch (JSONException e) { throw new IOException("服务返回格式不对"); }
+      if (code >= 400) throw new IOException(reply.optString("error", "HTTP " + code));
+      return reply;
+    } finally {
+      connection.disconnect();
+    }
+  }
+
+  static JSONObject register(Context c, String username, String password) throws Exception {
+    JSONObject body = new JSONObject().put("username", username).put("password", password)
+        .put("device", android.os.Build.MODEL == null ? "Android" : android.os.Build.MODEL);
+    return request(c, "/api/register", "", body, 20000);
+  }
+
+  static JSONObject login(Context c, String username, String password) throws Exception {
+    JSONObject body = new JSONObject().put("username", username).put("password", password)
+        .put("device", android.os.Build.MODEL == null ? "Android" : android.os.Build.MODEL);
+    return request(c, "/api/login", "", body, 20000);
+  }
+
+  static JSONObject me(Context c) throws Exception {
+    return request(c, "/api/me", token(c), null, 15000);
+  }
+
+  static JSONObject logout(Context c) {
+    try { return request(c, "/api/logout", token(c), new JSONObject(), 10000); }
+    catch (Exception e) { return null; }
+  }
+
+  // ---------------- 同步
+
+  /** 上传本地脏数据并合回全量。返回合并后的书签数，-1 表示失败。 */
+  static int sync(MainActivity app) {
+    if (!loggedIn(app)) return -1;
+    if (!syncing.compareAndSet(false, true)) return -1;
+    try {
+      JSONArray dirty = app.db.dirtyBookmarks();
+      JSONObject body = new JSONObject().put("bookmarks", dirty).put("since", 0);
+      JSONObject reply = request(app, "/api/sync", token(app), body, 40000);
+      app.db.applyCloud(reply.optJSONArray("bookmarks"));
+      app.db.clearSynced();
+      lastError = "";
+      return app.db.bookmarkCount();
+    } catch (Exception e) {
+      lastError = e.getMessage() == null ? "同步失败" : e.getMessage();
+      if (lastError.contains("登录已失效")) clearSession(app);
+      return -1;
+    } finally {
+      syncing.set(false);
+    }
+  }
+
+  /** 防抖同步：书签一变就排一次，1.5 秒内的多次变更合一次。 */
+  private static final Runnable pending = new Runnable() {
+    @Override public void run() {
+      MainActivity app = current;
+      if (app == null) return;
+      app.request(() -> sync(app), count -> {
+        if (count >= 0) app.onSynced(count);
+      }, error -> app.onSyncFailed(error));
+    }
+  };
+
+  private static MainActivity current;
+
+  static void scheduleSync(MainActivity app) {
+    current = app;
+    if (!loggedIn(app)) return;
+    handler.removeCallbacks(pending);
+    handler.postDelayed(pending, 1500);
+  }
+
+  /** 登录后立刻同步一次。 */
+  static void syncNow(MainActivity app) {
+    scheduleSync(app);
+    handler.removeCallbacks(pending);
+    handler.post(pending);
+  }
+}

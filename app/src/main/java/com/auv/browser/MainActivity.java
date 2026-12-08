@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
     build();
     checkMcp(false);
     checkUpdate(false);
+    if (Cloud.loggedIn(this)) Cloud.syncNow(this);
   }
 
   int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -679,7 +680,7 @@ public class MainActivity extends Activity {
 
   void settings() {
     String[] names = {"AI 服务商","图像模型","MCP 服务器","历史记录","下载","页面内查找","分享网页",
-        "电脑模式 · " + (prefs.getBoolean("desktop",false) ? "开启" : "关闭"),"开发者工具","广告拦截 · " + (blocking ? "开启" : "关闭"),"检查更新 · " + BuildConfig.VERSION_NAME, "AI 悬浮入口 · " + (aiButton.getVisibility()==View.VISIBLE ? "显示" : "隐藏")};
+        "电脑模式 · " + (prefs.getBoolean("desktop",false) ? "开启" : "关闭"),"开发者工具","广告拦截 · " + (blocking ? "开启" : "关闭"),"检查更新 · " + BuildConfig.VERSION_NAME, "AI 悬浮入口 · " + (aiButton.getVisibility()==View.VISIBLE ? "显示" : "隐藏"), accountLabel()};
     new AlertDialog.Builder(this).setTitle("auv 设置").setItems(names,(d,w) -> {
       switch (w) {
         case 0: provider(); break;
@@ -703,6 +704,7 @@ public class MainActivity extends Activity {
           aiButton.setVisibility(visible?View.VISIBLE:View.GONE);
           prefs.edit().putBoolean("ai.button",visible).apply();
           break;
+        case 12: new AccountPage(this).show(); break;
       }
     }).setNegativeButton("返回",null).show();
   }
@@ -1119,10 +1121,42 @@ public class MainActivity extends Activity {
   }
 
   void toggleAi() {
+    if (!Cloud.loggedIn(this)) {
+      message("先登录账号，AI 才能用");
+      new AccountPage(this).show();
+      return;
+    }
     if (agentPanel == null) agentPanel = new AgentPanel(this);
     if (agentPanel.isShowing()) agentPanel.hide();
     else agentPanel.show();
   }
+
+  String accountLabel() {
+    return Cloud.loggedIn(this) ? "账号 · " + Cloud.user(this) : "账号 · 未登录（点这里登录）";
+  }
+
+  void refreshAccountLabel() {
+    if (status != null && status.getVisibility() == View.VISIBLE) status.requestLayout();
+  }
+
+  void afterLogin() {
+    if (agentPanel != null && agentPanel.isShowing()) return;
+  }
+
+  void onSynced(int count) {
+    prefs.edit().putInt("cloud.n", count).putLong("cloud.at", System.currentTimeMillis()).apply();
+    status.setText("书签已同步 · " + count + " 条");
+    status.setVisibility(View.VISIBLE);
+    status.postDelayed(() -> {
+      if (status.getText().toString().startsWith("书签已同步")) status.setVisibility(View.GONE);
+    }, 4000);
+  }
+
+  void onSyncFailed(String error) {
+    prefs.edit().putString("cloud.err", error).apply();
+  }
+
+  void scheduleSync() { Cloud.scheduleSync(this); }
 
   void checkUpdate(boolean manual) {
     request(() -> ServiceClient.get("https://api.github.com/repos/jiaqing8090/auv-browser/releases/latest"), release -> {

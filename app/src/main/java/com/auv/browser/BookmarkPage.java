@@ -193,6 +193,7 @@ final class BookmarkPage {
         new AlertDialog.Builder(activity).setMessage("删除选中的 " + ids.size() + " 条书签？")
                 .setNegativeButton("取消",null).setPositiveButton("删除",(d,w) -> {
                     activity.db.deleteBookmarks(ids);
+                    activity.scheduleSync();
                     setSelecting(false);
                     reload();
                 }).show();
@@ -216,6 +217,7 @@ final class BookmarkPage {
             String name = title.getText().toString().trim();
             if (item == null) activity.db.addBookmark(name,address);
             else activity.db.updateBookmark(item.id,name,address);
+            activity.scheduleSync();
             edit.dismiss();
             reload();
         });
