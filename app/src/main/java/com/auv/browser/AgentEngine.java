@@ -198,8 +198,7 @@ final class AgentEngine {
         String name = fn.optString("name", "");
         String raw = fn.optString("arguments", "{}");
         sink.line("tool", describe(name, raw));
-        sink.step("第 " + (step + 1) + " 步 · " + shortName(name));
-        AgentService.update(app, "第 " + (step + 1) + " 步 · " + shortName(name));
+        sink.step("第 " + (step + 1) + " 步 · " + humanStep(name));
         String result;
         try {
           result = runTool(name, new JSONObject(raw == null || raw.trim().isEmpty() ? "{}" : raw));
@@ -210,14 +209,34 @@ final class AgentEngine {
         if (name.startsWith("mcp_") && result.length() > 3500)
           result = result.substring(0, 3500) + "\n…（结果过长已截断，需要更多就用更精确的参数再查一次）";
         else if (result.length() > 9000) result = result.substring(0, 9000) + "\n…（已截断）";
-        sink.line("result", clip(result, 300));
+        if (!"observe".equals(name) && !"read_page".equals(name)) sink.line("result", clip(result, 160));
+        noteFailure(name, result);
         messages.put(new JSONObject().put("role", "tool").put("tool_call_id", id)
             .put("name", name).put("content", result));
         if (visionEnabled && wantsPicture(name)) attachPicture(messages);
+        if (consecutiveFailures >= 3) {
+          sink.line("warn", "连续 " + consecutiveFailures + " 次没成功，先停下来核对页面");
+          messages.put(new JSONObject().put("role", "user").put("content",
+              "你已经连续 " + consecutiveFailures + " 次没有实际效果。停止重试，先用 read_page 或 observe 看清现状，"
+                  + "再换一个真正可行的办法；如果确实做不了，直接说明卡在哪。"));
+          return used;
+        }
       }
     }
     sink.line("warn", "这一轮跑满 " + MAX_STEPS + " 步，接着开下一轮");
     return used;
+  }
+
+  private int consecutiveFailures = 0;
+
+  /** 记录失败次数，连续失败会触发换招。 */
+  private void noteFailure(String name, String result) {
+    if (result == null) { return; }
+    boolean bad = result.startsWith("失败") || result.contains("执行失败") || result.contains("不存在")
+        || result.contains("已失效") || result.contains("没命中") || result.contains("没找到")
+        || result.contains("不是") || result.contains("字数没变化") || result.contains("MCP 返回错误");
+    if (bad) consecutiveFailures++;
+    else if (!"observe".equals(name) || result.contains("可编辑")) consecutiveFailures = 0;
   }
 
   private String lastUserText = "";
@@ -304,7 +323,10 @@ final class AgentEngine {
         + "硬规矩：\n"
         + "· 不许假设成功。每次点击/输入后必须回读页面确认。\n"
         + "· 元素没出现就先 scroll 或 wait，再 observe。\n"
-        + "· 富文本编辑器排版用 insert_html（传 HTML），不要用 fill 塞纯文本。\n"
+        + "· 写文章：先在 observe 里找标了 ★可编辑 的那一行，那个编号才是正文编辑器；拿别的编号写一定失败。\n"
+        + "· 排版一律用 insert_html（传完整 HTML：<h2>段落标题</h2><p>正文</p><ul><li>条目</li></ul>），"
+        + "不要用 fill_index 塞纯文本，也不要分很多次小段写。正文一次写完。\n"
+        + "· 同一页连续两次 insert_html 失败或返回长度没变，就停下来用 read_page 看一眼页面实际长什么样，别再重复调。\n"
         + "· 表单提交后等加载完成再 observe。\n"
         + "· 遇到登录墙、验证码、付费墙：停下来说清楚卡在哪，不要瞎试。\n"
         + "· 需要图片时调用 image_generate，然后把结果路径告诉用户。\n"
@@ -461,6 +483,29 @@ final class AgentEngine {
         new JSONObject().put("name", name).put("description", description).put("parameters", params)));
   }
 
+  private static String humanStep(String name) {
+    switch (name) {
+      case "observe": return "看页面元素";
+      case "click_index": return "点击目标";
+      case "fill_index": return "填写内容";
+      case "insert_html": return "写正文";
+      case "read_page": return "读页面正文";
+      case "navigate": return "打开网址";
+      case "scroll": return "滚动页面";
+      case "wait": return "等页面加载";
+      case "screenshot": return "截图";
+      case "todo_write": return "更新清单";
+      case "image_generate": return "生成图片";
+      case "save_text": return "保存文件";
+      case "press_key": return "按键";
+      case "js": return "调整页面细节";
+      case "tap": return "触摸点击";
+      default:
+        if (name.startsWith("mcp_")) return "查 APK 数据";
+        return name;
+    }
+  }
+
   private static String describe(String name, String raw) {
     // Never dump article text, HTML, or MCP arguments into the visible trace.
     try {
@@ -555,12 +600,20 @@ final class AgentEngine {
       + "var s=getComputedStyle(e);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')return false;"
       + "return r.bottom>-200&&r.top<innerHeight+600;}catch(x){return false;}}"
       + "function txt(e){return ((e.innerText||e.value||e.placeholder||e.getAttribute('aria-label')||e.title||e.name||'')+'').replace(/\\s+/g,' ').trim().slice(0,70);}"
-      + "function scan(doc){var out=[];var sel='a,button,input,textarea,select,[role=button],[role=link],[role=tab],[role=checkbox],[role=menuitem],[contenteditable=true],[onclick],[tabindex]';"
-      + "try{doc.querySelectorAll(sel).forEach(function(e){if(A.els.length>=80)return;if(!vis(e))return;"
-      + "var t=txt(e);var tag=e.tagName.toLowerCase();"
-      + "if(!t&&tag!=='input'&&tag!=='textarea')return;"
-      + "var r=e.getBoundingClientRect();var idx=A.els.length;A.els.push(e);"
-      + "out.push({i:idx,tag:tag,text:t,type:(e.type||''),inView:(r.top>=0&&r.bottom<=innerHeight)});});}catch(x){}"
+      + "function scan(doc){var out=[];"
+      + "var editSel='[contenteditable=true],[contenteditable=\"\"],[contenteditable=plaintext-only]';"
+      + "var inputSel='input,textarea,select';"
+      + "var clickSel='a,button,[role=button],[role=link],[role=tab],[role=checkbox],[role=menuitem],[onclick],[tabindex]';"
+      + "function push(e,kind){if(A.els.length>=90)return;if(!vis(e))return;var t=txt(e);var tag=e.tagName.toLowerCase();"
+      + "if(kind==='click'&&!t)return;var r=e.getBoundingClientRect();var idx=A.els.length;A.els.push(e);"
+      + "out.push({i:idx,kind:kind,tag:tag,text:t,type:(e.type||''),"
+      + "editable:!!(e.isContentEditable||e.tagName==='TEXTAREA'||e.tagName==='INPUT'),"
+      + "len:((e.isContentEditable||e.tagName==='TEXTAREA')?((e.innerText||e.value||'').length):-1),"
+      + "inView:(r.top>=0&&r.bottom<=innerHeight)});}"
+      + "try{doc.querySelectorAll(editSel).forEach(function(e){push(e,'edit');});}catch(x){}"
+      + "try{doc.querySelectorAll(inputSel).forEach(function(e){if(e.type==='hidden')return;push(e,'input');});}catch(x){}"
+      + "try{doc.querySelectorAll(clickSel).forEach(function(e){if(e.isContentEditable)return;"
+      + "var tag=e.tagName;if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;push(e,'click');});}catch(x){}"
       + "return out;}"
       + "var els=scan(document);"
       + "try{document.querySelectorAll('iframe').forEach(function(f){try{if(f.contentDocument)els=els.concat(scan(f.contentDocument));}catch(x){}});}catch(x){}"
@@ -581,16 +634,29 @@ final class AgentEngine {
     if (els == null || els.length() == 0) {
       sb.append("没有可交互元素。可能需要滚动、等待加载，或页面在 iframe 里。");
     } else {
-      sb.append("可交互元素：\n");
+      int editables = 0;
+      StringBuilder editBlock = new StringBuilder();
+      StringBuilder otherBlock = new StringBuilder();
       for (int i = 0; i < els.length(); i++) {
         JSONObject el = els.getJSONObject(i);
-        sb.append('[').append(el.optInt("i")).append("] ").append(el.optString("tag"));
+        boolean editable = el.optBoolean("editable", false);
+        StringBuilder line = new StringBuilder();
+        line.append('[').append(el.optInt("i")).append("] ").append(el.optString("tag"));
         String type = el.optString("type");
-        if (!type.isEmpty()) sb.append('(').append(type).append(')');
-        sb.append(" \"").append(el.optString("text")).append('"');
-        if (!el.optBoolean("inView", true)) sb.append(" （在视口外）");
-        sb.append('\n');
+        if (!type.isEmpty()) line.append('(').append(type).append(')');
+        String text = el.optString("text");
+        line.append(" \"").append(text.length() > 50 ? text.substring(0, 50) + "…" : text).append('"');
+        if (!el.optBoolean("inView", true)) line.append(" （在视口外）");
+        if (editable) {
+          editables++;
+          line.append(" ★可编辑，现有 ").append(el.optInt("len")).append(" 字 → 写正文只用这个编号");
+          editBlock.append(line).append('\n');
+        } else {
+          otherBlock.append(line).append('\n');
+        }
       }
+      if (editables == 0) sb.append("注意：这一页没找到任何可编辑区域。正文编辑器可能还没渲染出来，先 wait 再 observe，或先点开「写新文章」。\n");
+      sb.append("可交互元素：\n").append(editBlock).append(otherBlock);
     }
     return sb.toString();
   }
@@ -671,12 +737,30 @@ final class AgentEngine {
         + "if(e.innerHTML&&e.innerHTML.length>10)return 'EXEC_OK';"
         + "if(e.isContentEditable){e.innerHTML=h;return 'INNER_OK';}"
         + "return 'FAILED';})(%d,%s)";
+    String before = elementLength(index);
     String out = text(eval(String.format(js, index, JSONObject.quote(html))));
-    if (out.startsWith("NO_ELEMENT")) return "编号 " + index + " 不存在，先 observe";
-    if (out.startsWith("STALE")) return "编号 " + index + " 已失效，重新 observe";
-    if (out.startsWith("FAILED")) return "写入失败：该元素不是可编辑区域，换一个编号";
-    Thread.sleep(500);
-    return "已写入 HTML（" + out + "），长度 " + html.length();
+    if (out.startsWith("NO_ELEMENT")) return "编号 " + index + " 不存在，先 observe 重新取编号";
+    if (out.startsWith("STALE")) return "编号 " + index + " 已失效，重新 observe 重新取编号";
+    if (out.startsWith("FAILED")) return "写入失败：编号 " + index + " 不是正文编辑区，用 observe 里标 ★可编辑 的编号";
+    Thread.sleep(600);
+    String after = elementLength(index);
+    if (after != null && !after.equals(before)) return "正文已写入，当前编辑器里有 " + after + " 字";
+    return "编辑区字数没变化（写入方式 " + out + "），可能被页面挡住了；用 observe 看 ★可编辑 那一行确认编号";
+  }
+
+  /** 返回指定编号元素当前的正文字数，取不到返回 null。 */
+  private String elementLength(int index) {
+    String js = "(function(i){var A=window.__auv;if(!A||!A.els||!A.els[i])return '';var e=A.els[i];"
+        + "var v=(e.isContentEditable||e.tagName==='TEXTAREA')?(e.innerText||e.value||''):(typeof e.value==='string'?e.value:'');"
+        + "return String((v||'').replace(/\s+/g,'').length);})(%d)";
+    try {
+      String raw = text(eval(String.format(js, index)));
+      if (raw == null) return null;
+      raw = raw.replace("\"", "").trim();
+      return raw.isEmpty() ? null : raw;
+    } catch (Exception e) {
+      return null;
+    }
   }
 
   private String pressKey(String key) throws Exception {
