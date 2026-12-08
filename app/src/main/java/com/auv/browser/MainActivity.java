@@ -579,19 +579,27 @@ public class MainActivity extends Activity {
     else dialog.setItems(labels.toArray(new String[0]),(d,w) -> {
       long id = ids.get(w);
       Uri file = manager.getUriForDownloadedFile(id);
-      TextView folder = tv("打开所在文件夹");
-      folder.setTextColor(accent);
-      folder.setMinHeight(dp(48));
-      AlertDialog details = new AlertDialog.Builder(this).setTitle(labels.get(w)).setView(folder)
+      String mime = manager.getMimeTypeForDownloadedFile(id);
+      if (mime == null || mime.isEmpty()) mime = "*/*";
+      final String shareMime = mime;
+      new AlertDialog.Builder(this).setTitle(labels.get(w))
           .setPositiveButton("打开",(x,y) -> {
-            if (file == null) return;
-            try { startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(file,manager.getMimeTypeForDownloadedFile(id)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)); }
-            catch (ActivityNotFoundException e) { Toast.makeText(this,"没有可打开此文件的应用",0).show(); }
-          }).setNeutralButton("移除",(x,y) -> new AlertDialog.Builder(this).setMessage("删除此下载记录及文件？")
+            if (file == null) { message("文件还没下载完"); return; }
+            try { startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(file,shareMime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)); }
+            catch (ActivityNotFoundException e) { message("没有可打开此文件的应用"); }
+          })
+          .setNeutralButton("分享",(x,y) -> {
+            if (file == null) { message("文件还没下载完"); return; }
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType(shareMime);
+            share.putExtra(Intent.EXTRA_STREAM,file);
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try { startActivity(Intent.createChooser(share,"分享文件")); }
+            catch (Exception e) { message("没有可分享的应用"); }
+          })
+          .setNegativeButton("移除",(x,y) -> new AlertDialog.Builder(this).setMessage("删除此下载记录及文件？")
               .setPositiveButton("删除",(a,b) -> manager.remove(id)).setNegativeButton("取消",null).show())
-          .setNegativeButton("返回",null).create();
-      folder.setOnClickListener(v -> openDownloadFolder());
-      details.show();
+          .show();
     });
     dialog.show();
   }
