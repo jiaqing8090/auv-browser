@@ -167,6 +167,7 @@ final class AgentPanel implements AgentEngine.Sink {
     input.setTextSize(14);
     input.setTextColor(0xff182a27);
     input.setHintTextColor(0xff7b8a86);
+    input.setSelectAllOnFocus(false);
     input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
     input.setMinLines(1);
     input.setMaxLines(4);
@@ -279,7 +280,7 @@ final class AgentPanel implements AgentEngine.Sink {
     view.setPadding(app.dp(padLeft), app.dp(4), app.dp(10), app.dp(4));
     log.addView(view, new LinearLayout.LayoutParams(-1, -2));
     rows++;
-    while (rows > 240) {
+    while (rows > 60) {
       log.removeViewAt(0);
       rows--;
     }
