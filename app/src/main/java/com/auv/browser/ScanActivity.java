@@ -50,7 +50,7 @@ public class ScanActivity extends Activity {
     flash = findViewById(R.id.scan_flash);
     gallery = findViewById(R.id.scan_gallery);
 
-    View builtIn = findViewById(R.id.zxing_viewfinder_view);
+    View builtIn = findViewById(com.journeyapps.barcodescanner.R.id.zxing_viewfinder_view);
     if (builtIn != null) builtIn.setVisibility(View.INVISIBLE);
     scanner.setStatusText("");
 
