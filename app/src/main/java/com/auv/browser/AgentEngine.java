@@ -331,6 +331,7 @@ final class AgentEngine {
         live.put(server.name, connection);
         JSONObject result = connection.call("tools/list", new JSONObject());
         JSONArray tools = result.optJSONArray("tools");
+        if (tools != null) cacheMcpTools(server, tools);
         int count = 0;
         for (int i = 0; tools != null && i < tools.length() && count < 40; i++) {
           JSONObject tool = tools.optJSONObject(i);
@@ -350,9 +351,49 @@ final class AgentEngine {
         }
         sink.line("info", "MCP " + server.name + " 就绪 · " + count + " 个工具");
       } catch (Exception e) {
-        sink.line("warn", "MCP " + server.name + " 连接失败：" + friendly(e));
+        sink.line("warn", "MCP " + server.name + " 连接失败：" + friendly(e)
+            + "。检查 MT 里 MCP 服务是否「启动」，地址端口是否一致");
+        attachCachedMcp(out, server);
       }
     }
+  }
+
+  private void attachCachedMcp(JSONArray out, McpHub.Server server) {
+    try {
+      JSONArray cached = new JSONArray(app.prefs.getString("mcp.cache." + server.slug(), "[]"));
+      int count = 0;
+      for (int i = 0; i < cached.length() && count < 40; i++) {
+        JSONObject tool = cached.optJSONObject(i);
+        if (tool == null) continue;
+        String alias = ("mcp_" + server.slug() + "_" + tool.optString("name", ""))
+            .replaceAll("[^A-Za-z0-9_]", "_");
+        if (alias.length() > 60) alias = alias.substring(0, 60);
+        JSONObject params = tool.optJSONObject("inputSchema");
+        if (params == null) params = new JSONObject().put("type", "object").put("properties", new JSONObject());
+        out.put(new JSONObject().put("type", "function").put("function",
+            new JSONObject().put("name", alias).put("description", tool.optString("description", ""))
+                .put("parameters", params)));
+        mcpRoute.put(alias, new String[]{server.name, tool.optString("name", "")});
+        count++;
+      }
+      if (count > 0) sink.line("info", "用 " + server.name + " 的缓存工具表（" + count + " 个），连上会刷新");
+    } catch (Exception ignored) {}
+  }
+
+  private void cacheMcpTools(McpHub.Server server, JSONArray tools) {
+    try {
+      JSONArray slim = new JSONArray();
+      for (int i = 0; i < tools.length(); i++) {
+        JSONObject tool = tools.optJSONObject(i);
+        if (tool == null) continue;
+        slim.put(new JSONObject().put("name", tool.optString("name", ""))
+            .put("description", clip(tool.optString("description", ""), 200))
+            .put("inputSchema", tool.optJSONObject("inputSchema") == null
+                ? new JSONObject().put("type", "object").put("properties", new JSONObject())
+                : tool.optJSONObject("inputSchema")));
+      }
+      app.prefs.edit().putString("mcp.cache." + server.slug(), slim.toString()).apply();
+    } catch (Exception ignored) {}
   }
 
   private static JSONObject obj(String k, String t, String d) throws Exception {
@@ -421,7 +462,40 @@ final class AgentEngine {
     if (route == null) return "这个 MCP 工具没有连上";
     ServiceClient.Mcp connection = live.get(route[0]);
     if (connection == null) return "MCP " + route[0] + " 未连接";
-    return connection.call("tools/call", new JSONObject().put("name", route[1]).put("arguments", args)).toString();
+    JSONObject raw = connection.call("tools/call",
+        new JSONObject().put("name", route[1]).put("arguments", args));
+    return unwrapMcp(raw);
+  }
+
+  /** 把 MCP 的 content[{type:text,text}] 拆成纯文本，图片附占位说明。 */
+  static String unwrapMcp(JSONObject raw) throws Exception {
+    if (raw == null) return "";
+    if (!raw.has("content")) {
+      JSONArray alt = raw.optJSONArray("results");
+      if (alt != null && alt.length() > 0) return unwrapMcp(alt.optJSONObject(0));
+      JSONObject altObj = raw.optJSONObject("result");
+      if (altObj != null) return unwrapMcp(altObj);
+      return raw.toString();
+    }
+    Object content = raw.opt("content");
+    if (content instanceof String) return (String) content;
+    if (!(content instanceof JSONArray)) return raw.toString();
+    JSONArray items = (JSONArray) content;
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < items.length(); i++) {
+      Object rawItem = items.opt(i);
+      if (rawItem instanceof String) { sb.append(rawItem).append('\n'); continue; }
+      JSONObject item = items.optJSONObject(i);
+      if (item == null) continue;
+      String type = item.optString("type", "text");
+      if ("text".equals(type)) sb.append(item.optString("text", "")).append('\n');
+      else if ("resource".equals(type)) sb.append("[resource] ").append(item.optString("text", item.toString())).append('\n');
+      else if ("image".equals(type)) sb.append("[image 已返回，正文无法直接显示]\n");
+      else sb.append('[').append(type).append("] ").append(item.toString()).append('\n');
+    }
+    String out = sb.toString().trim();
+    if (raw.optBoolean("isError", false)) return "MCP 返回错误：" + out;
+    return out.isEmpty() ? raw.toString() : out;
   }
 
   // ---------- 页面快照 ----------
