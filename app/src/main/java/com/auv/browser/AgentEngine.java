@@ -752,7 +752,7 @@ final class AgentEngine {
   private String elementLength(int index) {
     String js = "(function(i){var A=window.__auv;if(!A||!A.els||!A.els[i])return '';var e=A.els[i];"
         + "var v=(e.isContentEditable||e.tagName==='TEXTAREA')?(e.innerText||e.value||''):(typeof e.value==='string'?e.value:'');"
-        + "return String((v||'').replace(/\s+/g,'').length);})(%d)";
+        + "return String((v||'').replace(/\\s+/g,'').length);})(%d)";
     try {
       String raw = text(eval(String.format(js, index)));
       if (raw == null) return null;
