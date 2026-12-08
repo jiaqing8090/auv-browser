@@ -23,11 +23,10 @@ final class AccountPage {
 
   private void form() {
     LinearLayout panel = app.form();
-    EditText server = app.field(panel, "云服务地址，如 http://1.2.3.4:8770", Cloud.base(app), false);
     EditText name = app.field(panel, "用户名（3-24 位）", Cloud.user(app), false);
     EditText pass = app.field(panel, "密码（至少 6 位）", "", true);
     TextView hint = new TextView(app);
-    hint.setText("登录后书签自动云端备份，换手机登录同一个账号就回来了。AI 功能需要登录后使用。");
+    hint.setText("登录后书签自动云端备份，换手机登同一个账号就回来了。\n服务器：" + Cloud.base(app) + "");
     hint.setTextSize(11);
     hint.setTextColor(0xff7b8a86);
     hint.setGravity(Gravity.START);
@@ -38,30 +37,29 @@ final class AccountPage {
         .setView(panel).setPositiveButton("登录", null)
         .setNeutralButton("注册", null).setNegativeButton("取消", null).create();
     dialog.show();
-
     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v ->
-        submit(dialog, server, name, pass, false));
+        submit(dialog, name, pass, false));
     dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v ->
-        submit(dialog, server, name, pass, true));
+        submit(dialog, name, pass, true));
   }
 
-  private void submit(AlertDialog dialog, EditText server, EditText name, EditText pass, boolean register) {
-    String url = server.getText().toString().trim().replaceAll("/+$", "");
+  private void submit(AlertDialog dialog, EditText name, EditText pass, boolean register) {
+    String url = Cloud.base(app);
     String username = name.getText().toString().trim();
     String password = pass.getText().toString();
     if (!url.startsWith("https://") && !url.startsWith("http://")) {
-      server.setError("填完整的 http:// 或 https:// 地址");
-      return;
+      app.message("服务器地址要在设置里填完整"); return;
     }
     if (username.length() < 3) { name.setError("至少 3 位"); return; }
     if (password.length() < 6) { pass.setError("至少 6 位"); return; }
 
+    final String finalUrl = url;
     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
     dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(false);
     app.message(register ? "正在注册…" : "正在登录…");
 
     app.request(() -> {
-      Cloud.setBase(app, url);
+      Cloud.setBase(app, finalUrl);
       JSONObject reply = register ? Cloud.register(app, username, password)
           : Cloud.login(app, username, password);
       String token = reply.optString("token", "");
@@ -79,6 +77,32 @@ final class AccountPage {
       dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(true);
       app.message((register ? "注册失败：" : "登录失败：") + error);
     });
+  }
+
+  /** 服务器地址：默认用打包里的，改了就存 prefs 覆盖。 */
+  private void serverDialog() {
+    EditText server = new EditText(app);
+    server.setSingleLine();
+    server.setHint("https://你的服务器:8770");
+    server.setText(Cloud.base(app));
+    server.setTextSize(13);
+    LinearLayout panel = app.form();
+    panel.addView(server);
+    new AlertDialog.Builder(app).setTitle("服务器地址").setView(panel)
+        .setPositiveButton("保存", (d, w) -> {
+          String url = server.getText().toString().trim().replaceAll("/+$", "");
+          if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            app.message("要填完整的 http:// 或 https:// 地址");
+            return;
+          }
+          Cloud.setBase(app, url);
+          app.message("已保存，重新打开账号页生效");
+        })
+        .setNeutralButton("恢复默认", (d, w) -> {
+          app.prefs.edit().remove("cloud.url").apply();
+          app.message("恢复默认 " + Cloud.base(app));
+        })
+        .setNegativeButton("取消", null).show();
   }
 
   private void signedIn() {
