@@ -158,7 +158,6 @@ final class ServiceClient {
             throw new IOException("只接受 HTTPS，或 http://localhost / 局域网 IP（如 http://192.168.1.5:8080/mcp）：" + endpoint);
         if (mcp == null && !https(endpoint))
             throw new IOException("请输入有效的 HTTPS 地址");
-            throw new IOException(mcp != null ? "请输入 HTTPS，或局域网 HTTP 地址" : "请输入有效的 HTTPS 地址");
         HttpURLConnection connection = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
         try {
             connection.setInstanceFollowRedirects(false);
