@@ -178,15 +178,24 @@ final class AgentPanel implements AgentEngine.Sink {
     return model + (image.isEmpty() ? "" : "  ·  生图 " + image) + "  ·  点这里换";
   }
 
+  boolean isShowing() {
+    return overlay.getParent() != null;
+  }
+
   void show() {
     ViewGroup parent = app.root;
+    if (overlay.getParent() == parent) return;
     parent.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
     overlay.setAlpha(0f);
     overlay.animate().alpha(1f).setDuration(160).start();
+    scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
   }
 
+  /** 收起面板：停掉正在跑的动作，但保留对话上下文，再次打开接着聊。 */
   void hide() {
     engine.stop();
+    running = false;
+    send.setText("发送");
     ViewGroup parent = (ViewGroup) overlay.getParent();
     if (parent != null) parent.removeView(overlay);
   }

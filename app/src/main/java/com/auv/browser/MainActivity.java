@@ -159,9 +159,54 @@ public class MainActivity extends Activity {
     ai.setTextColor(0xffffffff);
     ai.setBackground(rounded(accent,26));
     ai.setElevation(dp(4));
-    FrameLayout.LayoutParams floating = new FrameLayout.LayoutParams(dp(52),dp(52),Gravity.RIGHT|Gravity.BOTTOM);
-    floating.setMargins(0,0,dp(16),dp(64));
+    final FrameLayout.LayoutParams floating = new FrameLayout.LayoutParams(dp(52),dp(52),Gravity.LEFT|Gravity.TOP);
+    int screenW = getResources().getDisplayMetrics().widthPixels;
+    int screenH = getResources().getDisplayMetrics().heightPixels;
+    floating.leftMargin = prefs.getInt("ai.x", screenW - dp(68));
+    floating.topMargin = prefs.getInt("ai.y", screenH - dp(140));
     root.addView(ai,floating);
+    ai.setOnTouchListener(new View.OnTouchListener() {
+      private float downRawX;
+      private float downRawY;
+      private int startLeft;
+      private int startTop;
+      private boolean moved;
+
+      @Override public boolean onTouch(View v,android.view.MotionEvent event) {
+        switch (event.getActionMasked()) {
+          case android.view.MotionEvent.ACTION_DOWN:
+            downRawX = event.getRawX();
+            downRawY = event.getRawY();
+            startLeft = floating.leftMargin;
+            startTop = floating.topMargin;
+            moved = false;
+            v.setAlpha(0.75f);
+            return true;
+          case android.view.MotionEvent.ACTION_MOVE: {
+            int dx = (int) (event.getRawX() - downRawX);
+            int dy = (int) (event.getRawY() - downRawY);
+            if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true;
+            int maxX = Math.max(0,root.getWidth() - v.getWidth());
+            int maxY = Math.max(0,root.getHeight() - v.getHeight());
+            floating.leftMargin = Math.max(0,Math.min(maxX,startLeft + dx));
+            floating.topMargin = Math.max(0,Math.min(maxY,startTop + dy));
+            v.setLayoutParams(floating);
+            return true;
+          }
+          case android.view.MotionEvent.ACTION_UP:
+          case android.view.MotionEvent.ACTION_CANCEL:
+            v.setAlpha(1f);
+            if (!moved) {
+              toggleAi();
+            } else {
+              prefs.edit().putInt("ai.x",floating.leftMargin).putInt("ai.y",floating.topMargin).apply();
+            }
+            return true;
+          default:
+            return false;
+        }
+      }
+    });
     setContentView(window);
     address.setOnEditorActionListener((v,action,event) -> {
       if (action != android.view.inputmethod.EditorInfo.IME_ACTION_GO) return false;
@@ -1066,9 +1111,9 @@ public class MainActivity extends Activity {
   }
 
   void toggleAi() {
-    if (agentPanel != null) { agentPanel.hide(); agentPanel = null; return; }
-    agentPanel = new AgentPanel(this);
-    agentPanel.show();
+    if (agentPanel == null) agentPanel = new AgentPanel(this);
+    if (agentPanel.isShowing()) agentPanel.hide();
+    else agentPanel.show();
   }
 
   void checkUpdate(boolean manual) {
