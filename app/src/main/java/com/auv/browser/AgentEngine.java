@@ -2,7 +2,13 @@ package com.auv.browser;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Rect;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.MotionEvent;
+import android.view.PixelCopy;
 import android.webkit.WebView;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -22,7 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-/** 会动手的 Agent：读写当前网页、调 MCP 工具、生图，循环执行到任务结束。 */
+/** 浏览器总管：看得见页面、按编号点击、自己验证结果、长任务接力。 */
 final class AgentEngine {
   interface Sink {
     void line(String kind, String text);
@@ -32,7 +38,9 @@ final class AgentEngine {
     void toast(String message);
   }
 
-  private static final int MAX_STEPS = 16;
+  private static final int MAX_STEPS = 40;
+  private static final int MAX_ROUNDS = 3;
+  private static final int MAX_IMAGES = 2;
 
   private final MainActivity app;
   private final Sink sink;
@@ -41,10 +49,12 @@ final class AgentEngine {
   private final List<McpHub.Server> servers = new ArrayList<>();
   private final Map<String, ServiceClient.Mcp> live = new LinkedHashMap<>();
   private final Map<String, String[]> mcpRoute = new LinkedHashMap<>();
+  private final JSONArray todos = new JSONArray();
   private volatile boolean stopped;
 
   boolean webEnabled = true;
   boolean mcpEnabled = true;
+  boolean visionEnabled = true;
 
   AgentEngine(MainActivity app, Sink sink) {
     this.app = app;
@@ -57,6 +67,7 @@ final class AgentEngine {
 
   void reset() {
     while (history.length() > 0) history.remove(0);
+    while (todos.length() > 0) todos.remove(0);
   }
 
   void submit(String text) {
@@ -71,25 +82,27 @@ final class AgentEngine {
   }
 
   private static String friendly(Exception e) {
-    if (e instanceof java.net.SocketTimeoutException) return "连接或响应超时";
-    if (e instanceof java.net.UnknownHostException) return "解析不到服务地址";
-    if (e instanceof javax.net.ssl.SSLException) return "HTTPS 握手失败，检查服务证书";
+    if (e instanceof java.net.SocketTimeoutException) return "连接或响应超时，换个小点的模型或稍后再试";
+    if (e instanceof java.net.UnknownHostException) return "解析不到服务地址，检查 Base URL";
+    if (e instanceof javax.net.ssl.SSLException) return "HTTPS 握手失败，检查证书或换 http";
     String m = e.getMessage();
     return m == null || m.isEmpty() ? "执行中断" : m;
   }
+
+  // ---------- 主循环 ----------
 
   private void runLoop(String text) throws Exception {
     String base = app.prefs.getString("ai.url", "");
     String model = app.prefs.getString("ai.model", "");
     if (base.isEmpty() || model.isEmpty()) {
-      sink.failed("先在设置里填好 AI 服务地址和模型");
+      sink.failed("先在设置里填 AI 服务地址并选择模型");
       return;
     }
     String token = "";
     try { token = SecretStore.get(app.prefs, "ai.token"); } catch (Exception ignored) {}
 
     JSONArray tools = new JSONArray();
-    buildBuiltin(tools);
+    buildTools(tools);
     if (mcpEnabled) attachMcp(tools);
 
     JSONArray messages = new JSONArray();
@@ -97,31 +110,47 @@ final class AgentEngine {
     for (int i = 0; i < history.length(); i++) messages.put(history.getJSONObject(i));
     messages.put(new JSONObject().put("role", "user").put("content", text));
 
-    for (int step = 0; step < MAX_STEPS; step++) {
+    for (int round = 0; round < MAX_ROUNDS; round++) {
+      boolean progressed = runRound(base, token, model, tools, messages, round == 0);
       if (stopped) { sink.line("warn", "已停止"); sink.finished(); return; }
+      if (!progressed) break;
+      if (pendingTodos() == 0) break;
+      sink.line("info", "还有 " + pendingTodos() + " 项没做完，继续执行");
+      messages.put(new JSONObject().put("role", "user")
+          .put("content", "继续完成剩下的任务项，不要重复已完成的步骤。"));
+    }
+
+    sink.finished();
+  }
+
+  private int pendingTodos() {
+    int pending = 0;
+    for (int i = 0; i < todos.length(); i++) {
+      JSONObject todo = todos.optJSONObject(i);
+      if (todo != null && !todo.optBoolean("done", false)) pending++;
+    }
+    return pending;
+  }
+
+  /** 跑一轮工具循环，返回是否还该继续。 */
+  private boolean runRound(String base, String token, String model, JSONArray tools, JSONArray messages, boolean first) throws Exception {
+    boolean usedTool = false;
+    for (int step = 0; step < MAX_STEPS; step++) {
+      if (stopped) return false;
       JSONObject message = ServiceClient.chatTools(base, token, model, messages, tools);
       String content = message.optString("content", "");
       JSONArray calls = message.optJSONArray("tool_calls");
-
       if (content != null && !content.trim().isEmpty()) sink.line("ai", content.trim());
       if (calls == null || calls.length() == 0) {
-        if (content != null && !content.trim().isEmpty()) {
-          history.put(new JSONObject().put("role", "user").put("content", text));
-          history.put(new JSONObject().put("role", "assistant").put("content", content.trim()));
-          while (history.length() > 10) {
-            history.remove(0);
-            if (history.length() > 0) history.remove(0);
-          }
-        }
-        sink.finished();
-        return;
+        remember(messages, content);
+        return false;
       }
-
       messages.put(message);
+      usedTool = true;
       for (int i = 0; i < calls.length(); i++) {
-        if (stopped) { sink.line("warn", "已停止"); sink.finished(); return; }
+        if (stopped) return false;
         JSONObject call = calls.getJSONObject(i);
-        String id = call.optString("id", "call" + i);
+        String id = call.optString("id", "call" + step + "_" + i);
         JSONObject fn = call.optJSONObject("function");
         if (fn == null) continue;
         String name = fn.optString("name", "");
@@ -133,57 +162,122 @@ final class AgentEngine {
         } catch (Exception e) {
           result = "执行失败：" + friendly(e);
         }
-        if (result.length() > 6000) result = result.substring(0, 6000) + "\n…（已截断）";
-        sink.line("result", clip(result, 320));
+        if (result == null) result = "";
+        if (result.length() > 9000) result = result.substring(0, 9000) + "\n…（已截断）";
+        sink.line("result", clip(result, 300));
         messages.put(new JSONObject().put("role", "tool").put("tool_call_id", id)
             .put("name", name).put("content", result));
+        if (visionEnabled && wantsPicture(name)) attachPicture(messages);
       }
     }
-    sink.line("warn", "达到单轮动作上限，先停下。可以继续说“继续”。");
-    sink.finished();
+    sink.line("warn", "这一轮动作达到上限（" + MAX_STEPS + " 步）");
+    return usedTool;
+  }
+
+  private void remember(JSONArray messages, String content) {
+    if (content == null || content.trim().isEmpty()) return;
+    try {
+      history.put(new JSONObject().put("role", "user")
+          .put("content", messages.optJSONObject(messages.length() - 1).optString("content", "")));
+      history.put(new JSONObject().put("role", "assistant").put("content", content.trim()));
+      while (history.length() > 8) {
+        history.remove(0);
+        if (history.length() > 0) history.remove(0);
+      }
+    } catch (Exception ignored) {}
+  }
+
+  private static boolean wantsPicture(String tool) {
+    return "observe".equals(tool) || "click_index".equals(tool) || "tap".equals(tool)
+        || "navigate".equals(tool) || "insert_html".equals(tool);
+  }
+
+  /** 把当前画面作为图片消息追加，只保留最近两张。 */
+  private void attachPicture(JSONArray messages) {
+    try {
+      String dataUrl = snapshotDataUrl();
+      if (dataUrl == null) return;
+      JSONArray content = new JSONArray();
+      content.put(new JSONObject().put("type", "text").put("text", "（这是刚才操作后的页面画面）"));
+      content.put(new JSONObject().put("type", "image_url").put("image_url", new JSONObject().put("url", dataUrl)));
+      messages.put(new JSONObject().put("role", "user").put("content", content));
+      trimImages(messages);
+    } catch (Exception ignored) {}
+  }
+
+  private void trimImages(JSONArray messages) {
+    int seen = 0;
+    for (int i = messages.length() - 1; i >= 0; i--) {
+      JSONObject message = messages.optJSONObject(i);
+      if (message == null) continue;
+      Object content = message.opt("content");
+      if (!(content instanceof JSONArray)) continue;
+      if (((JSONArray) content).length() == 0) continue;
+      seen++;
+      if (seen > MAX_IMAGES) messages.remove(i);
+    }
   }
 
   private static String clip(String s, int n) {
-    String flat = s.replace('\n', ' ').trim();
+    String flat = s == null ? "" : s.replace('\n', ' ').trim();
     return flat.length() <= n ? flat : flat.substring(0, n) + "…";
   }
 
   private String systemPrompt() {
-    return "你是 auv 浏览器内的执行型助手，能直接操作当前网页，而不是只给建议。\n"
-        + "工作方式：\n"
-        + "1. 先观察再动手：用 read_page 看正文、用 find 定位可点元素拿到准确 selector。\n"
-        + "2. 一次做一到两步，做完用 read_page 或 js 确认结果，再决定下一步。\n"
-        + "3. 用户让写文章/排版：先读清编辑器结构（contenteditable 或 textarea），再用 fill 写入，最后确认。\n"
-        + "4. 用户让签到/打卡/领取：打开站点，find 出签到类按钮，click，再读页面确认成功文案。\n"
-        + "5. 用户要图片：调用 image_generate，成功后告诉用户图片已生成并展示。\n"
-        + "6. 名称以 mcp_ 开头的工具来自已连接的 MCP 服务，可直接调用。\n"
-        + "7. 全部完成后用中文简述做了什么、结果如何，不要复述工具细节。\n"
-        + (webEnabled ? "" : "本轮禁止改动网页，只能回答问题。\n");
+    return "你是 auv 浏览器的总管，直接操作当前网页完成任务，不说空话。\n\n"
+        + "工作循环（每一步都照做）：\n"
+        + "1. observe —— 拿到页面快照：网址、标题、滚动位置、以及带编号 i 的可交互元素。\n"
+        + "2. 从编号里挑目标，用 click_index / fill_index / tap 动手；编号比 CSS 选择器可靠。\n"
+        + "3. 动手后再 observe 一次，确认页面真的变了；没变就换招（换元素、滚动找、等加载）。\n"
+        + "4. 多步任务先用 todo_write 写清单，每完成一项用 todo_write 更新 done。\n\n"
+        + "硬规矩：\n"
+        + "· 不许假设成功。每次点击/输入后必须回读页面确认。\n"
+        + "· 元素没出现就先 scroll 或 wait，再 observe。\n"
+        + "· 富文本编辑器排版用 insert_html（传 HTML），不要用 fill 塞纯文本。\n"
+        + "· 表单提交后等加载完成再 observe。\n"
+        + "· 遇到登录墙、验证码、付费墙：停下来说清楚卡在哪，不要瞎试。\n"
+        + "· 需要图片时调用 image_generate，然后把结果路径告诉用户。\n"
+        + "· 名称以 mcp_ 开头的工具来自已连接的 MCP 服务，可直接调用。\n\n"
+        + "结束时用中文写三行以内：做了什么、结果如何、下一步建议。不要复述工具名。\n"
+        + (webEnabled ? "" : "本轮不允许改动网页，只能阅读和回答。\n");
   }
 
   // ---------- 工具定义 ----------
 
-  private void buildBuiltin(JSONArray out) throws Exception {
+  private void buildTools(JSONArray out) throws Exception {
     if (webEnabled) {
-      add(out, "navigate", "打开网址，支持 http/https", obj("url", "string", "完整网址"));
-      add(out, "open_tab", "在新标签打开网址", obj("url", "string", "完整网址"));
-      add(out, "read_page", "读取当前页可见正文", obj("max_chars", "integer", "最多字符数，默认 6000"));
-      add(out, "read_html", "读取当前页或某元素的 HTML", two("selector", "string", "CSS 选择器，可留空", "max_chars", "integer", "最多字符数，默认 4000"));
-      add(out, "find", "按文字搜索页面上的可交互元素，返回 selector", obj("text", "string", "要查找的文字"));
-      add(out, "click", "点击 CSS 选择器命中的元素", obj("selector", "string", "CSS 选择器"));
-      add(out, "click_text", "点击文字匹配的元素（找不到再退化为包含匹配）", obj("text", "string", "元素上的文字"));
-      add(out, "fill", "向输入框或 contenteditable 写入文字，可顺带提交", three("selector", "string", "CSS 选择器", "text", "string", "要写入的内容", "submit", "boolean", "写完是否提交"));
-      add(out, "scroll", "滚动页面", two("direction", "string", "up 或 down", "times", "integer", "滚动几次，默认 1"));
-      add(out, "js", "在当前页执行 JavaScript 并返回结果", obj("code", "string", "JS 代码，最后一句是返回值"));
-      add(out, "page_action", "导航控制", obj("action", "string", "back / forward / reload"));
-      add(out, "wait", "等待页面加载或指定秒数", obj("seconds", "number", "等待秒数，默认 1.5"));
-      add(out, "screenshot", "截取当前网页画面", new JSONObject().put("type", "object").put("properties", new JSONObject()));
-      add(out, "current_url", "读取当前网址与标题", new JSONObject().put("type", "object").put("properties", new JSONObject()));
+      add(out, "observe", "看当前页面：返回网址、标题、滚动位置和带编号的可交互元素清单。动手前后都要调用。",
+          new JSONObject().put("type", "object").put("properties", new JSONObject()));
+      add(out, "click_index", "按 observe 返回的编号点击元素（最可靠）",
+          obj("i", "integer", "元素编号"));
+      add(out, "tap", "按页面坐标做真实触摸点击，对付 canvas 或拖拽类控件",
+          two("x", "integer", "页面横坐标", "y", "integer", "页面纵坐标"));
+      add(out, "fill_index", "按编号往输入框写入文字，可提交",
+          three("i", "integer", "元素编号", "text", "string", "要写的内容", "submit", "boolean", "是否回车提交"));
+      add(out, "insert_html", "往富文本编辑器写入 HTML（加粗/标题/列表/段落），排版用这个",
+          two("i", "integer", "编辑器元素编号", "html", "string", "要插入的 HTML"));
+      add(out, "click", "按 CSS 选择器点击，编号点不到时的备选", obj("selector", "string", "CSS 选择器"));
+      add(out, "click_text", "按文字找按钮并点击", obj("text", "string", "按钮上的文字"));
+      add(out, "press_key", "给当前焦点元素发送按键，如 Enter / Escape / Tab",
+          obj("key", "string", "按键名"));
+      add(out, "scroll", "滚动页面找内容",
+          two("direction", "string", "down / up / top / bottom", "times", "integer", "滚动几次，默认 1"));
+      add(out, "navigate", "打开网址", obj("url", "string", "完整 http/https 网址"));
+      add(out, "read_page", "读当前页正文长文本（写摘要、取素材时用）",
+          obj("max_chars", "integer", "最多字符，默认 6000"));
+      add(out, "js", "在页面执行 JS 并返回结果，处理特殊结构时用", obj("code", "string", "JS 代码，最后一句是返回值"));
+      add(out, "page_action", "导航：back / forward / reload", obj("action", "string", "动作"));
+      add(out, "wait", "等待秒数或等页面加载稳定", obj("seconds", "number", "等待秒数，默认 1.5"));
+      add(out, "screenshot", "截当前画面并显示给用户看", new JSONObject().put("type", "object").put("properties", new JSONObject()));
+      add(out, "current_url", "读当前网址和标题", new JSONObject().put("type", "object").put("properties", new JSONObject()));
     }
-    add(out, "image_generate", "用图像模型生成图片并保存到本机", two("prompt", "string", "画面描述", "size", "string", "尺寸如 1024x1024，可留空"));
-    add(out, "save_text", "把文本保存成文件（适合文章/表格）", two("filename", "string", "文件名", "content", "string", "文件内容"));
+    add(out, "todo_write", "维护任务清单：items 为全部任务，done 为已完成的序号数组",
+        two("items", "array", "任务文字数组", "done", "array", "已完成任务的序号数组，可留空"));
+    add(out, "image_generate", "用图像模型生成图片并保存到本机",
+        two("prompt", "string", "画面描述", "size", "string", "尺寸如 1024x1024，可留空"));
+    add(out, "save_text", "把文本保存成文件", two("filename", "string", "文件名", "content", "string", "内容"));
     add(out, "clipboard_write", "把文字放进系统剪贴板", obj("text", "string", "文字"));
-    add(out, "notify", "在界面上提示用户一句话", obj("text", "string", "提示内容"));
+    add(out, "notify", "在界面上提示用户一句话", obj("text", "string", "提示"));
   }
 
   private void attachMcp(JSONArray out) {
@@ -216,7 +310,7 @@ final class AgentEngine {
           mcpRoute.put(alias, new String[]{server.name, raw});
           count++;
         }
-        sink.line("info", "MCP " + server.name + " 已就绪，工具 " + count + " 个");
+        sink.line("info", "MCP " + server.name + " 就绪 · " + count + " 个工具");
       } catch (Exception e) {
         sink.line("warn", "MCP " + server.name + " 连接失败：" + friendly(e));
       }
@@ -233,7 +327,7 @@ final class AgentEngine {
     JSONObject p = new JSONObject();
     p.put(k1, new JSONObject().put("type", t1).put("description", d1));
     p.put(k2, new JSONObject().put("type", t2).put("description", d2));
-    return new JSONObject().put("type", "object").put("properties", p);
+    return new JSONObject().put("type", "object").put("properties", p).put("required", new JSONArray().put(k1));
   }
 
   private static JSONObject three(String k1, String t1, String d1, String k2, String t2, String d2, String k3, String t3, String d3) throws Exception {
@@ -250,9 +344,8 @@ final class AgentEngine {
   }
 
   private static String describe(String name, String raw) {
-    String label = name.startsWith("mcp_") ? name : name;
     String flat = raw == null ? "" : raw.replace('\n', ' ');
-    return label + "  " + clip(flat, 120);
+    return name + "  " + clip(flat, 110);
   }
 
   // ---------- 执行 ----------
@@ -260,20 +353,23 @@ final class AgentEngine {
   private String runTool(String name, JSONObject a) throws Exception {
     if (name.startsWith("mcp_")) return callMcp(name, a);
     switch (name) {
-      case "navigate": return navigate(a.getString("url"));
-      case "open_tab": return openTab(a.getString("url"));
-      case "read_page": return readPage(a.optInt("max_chars", 6000));
-      case "read_html": return readHtml(a.optString("selector", ""), a.optInt("max_chars", 4000));
-      case "find": return find(a.getString("text"));
+      case "observe": return observe();
+      case "click_index": return clickIndex(a.optInt("i", -1));
+      case "tap": return tap(a.optDouble("x", 0), a.optDouble("y", 0));
+      case "fill_index": return fillIndex(a.optInt("i", -1), a.optString("text", ""), a.optBoolean("submit", false));
+      case "insert_html": return insertHtml(a.optInt("i", -1), a.optString("html", ""));
       case "click": return click(a.getString("selector"));
       case "click_text": return clickText(a.getString("text"));
-      case "fill": return fill(a.getString("selector"), a.optString("text", ""), a.optBoolean("submit", false));
+      case "press_key": return pressKey(a.optString("key", "Enter"));
       case "scroll": return scroll(a.optString("direction", "down"), a.optInt("times", 1));
+      case "navigate": return navigate(a.getString("url"));
+      case "read_page": return readPage(a.optInt("max_chars", 6000));
       case "js": return text(eval(a.getString("code")));
       case "page_action": return pageAction(a.optString("action", "reload"));
       case "wait": return waitSeconds(a.optDouble("seconds", 1.5));
       case "screenshot": return screenshot();
       case "current_url": return text(eval("JSON.stringify({url:location.href,title:document.title})"));
+      case "todo_write": return todoWrite(a);
       case "image_generate": return imageGenerate(a.getString("prompt"), a.optString("size", ""));
       case "save_text": return saveText(a.getString("filename"), a.optString("content", ""));
       case "clipboard_write": return clipboard(a.getString("text"));
@@ -284,15 +380,200 @@ final class AgentEngine {
 
   private String callMcp(String alias, JSONObject args) throws Exception {
     String[] route = mcpRoute.get(alias);
-    if (route == null) return "这个 MCP 工具没有连接上";
+    if (route == null) return "这个 MCP 工具没有连上";
     ServiceClient.Mcp connection = live.get(route[0]);
     if (connection == null) return "MCP " + route[0] + " 未连接";
-    JSONObject result = connection.call("tools/call",
-        new JSONObject().put("name", route[1]).put("arguments", args));
-    return result.toString();
+    return connection.call("tools/call", new JSONObject().put("name", route[1]).put("arguments", args)).toString();
   }
 
-  // ---------- WebView 原语 ----------
+  // ---------- 页面快照 ----------
+
+  private static final String SNAPSHOT_JS =
+      "(function(){var A=window.__auv=window.__auv||{};A.els=[];"
+      + "function vis(e){try{var r=e.getBoundingClientRect();if(r.width<3||r.height<3)return false;"
+      + "var s=getComputedStyle(e);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')return false;"
+      + "return r.bottom>-200&&r.top<innerHeight+600;}catch(x){return false;}}"
+      + "function txt(e){return ((e.innerText||e.value||e.placeholder||e.getAttribute('aria-label')||e.title||e.name||'')+'').replace(/\\s+/g,' ').trim().slice(0,70);}"
+      + "function scan(doc){var out=[];var sel='a,button,input,textarea,select,[role=button],[role=link],[role=tab],[role=checkbox],[role=menuitem],[contenteditable=true],[onclick],[tabindex]';"
+      + "try{doc.querySelectorAll(sel).forEach(function(e){if(A.els.length>=80)return;if(!vis(e))return;"
+      + "var t=txt(e);var tag=e.tagName.toLowerCase();"
+      + "if(!t&&tag!=='input'&&tag!=='textarea')return;"
+      + "var r=e.getBoundingClientRect();var idx=A.els.length;A.els.push(e);"
+      + "out.push({i:idx,tag:tag,text:t,type:(e.type||''),inView:(r.top>=0&&r.bottom<=innerHeight)});});}catch(x){}"
+      + "return out;}"
+      + "var els=scan(document);"
+      + "try{document.querySelectorAll('iframe').forEach(function(f){try{if(f.contentDocument)els=els.concat(scan(f.contentDocument));}catch(x){}});}catch(x){}"
+      + "var body=document.body||document.documentElement;"
+      + "return JSON.stringify({url:location.href,title:document.title,scrollY:Math.round(scrollY||0),"
+      + "pageH:body.scrollHeight,viewH:innerHeight,els:els});})()";
+
+  private String observe() throws Exception {
+    String raw = text(eval(SNAPSHOT_JS));
+    if (raw.isEmpty()) return "页面还没准备好，等一下再 observe";
+    JSONObject snapshot = new JSONObject(raw);
+    JSONArray els = snapshot.optJSONArray("els");
+    StringBuilder sb = new StringBuilder();
+    sb.append("网址 ").append(snapshot.optString("url")).append('\n');
+    sb.append("标题 ").append(snapshot.optString("title")).append('\n');
+    sb.append("滚动 ").append(snapshot.optInt("scrollY")).append(" / 页高 ").append(snapshot.optInt("pageH"))
+        .append(" / 视口 ").append(snapshot.optInt("viewH")).append('\n');
+    if (els == null || els.length() == 0) {
+      sb.append("没有可交互元素。可能需要滚动、等待加载，或页面在 iframe 里。");
+    } else {
+      sb.append("可交互元素：\n");
+      for (int i = 0; i < els.length(); i++) {
+        JSONObject el = els.getJSONObject(i);
+        sb.append('[').append(el.optInt("i")).append("] ").append(el.optString("tag"));
+        String type = el.optString("type");
+        if (!type.isEmpty()) sb.append('(').append(type).append(')');
+        sb.append(" \"").append(el.optString("text")).append('"');
+        if (!el.optBoolean("inView", true)) sb.append(" （在视口外）");
+        sb.append('\n');
+      }
+    }
+    return sb.toString();
+  }
+
+  private String clickIndex(int index) throws Exception {
+    String js = "(function(i){var A=window.__auv;if(!A||!A.els||!A.els[i])return 'NO_ELEMENT';"
+        + "var e=A.els[i];if(!e.isConnected)return 'STALE';"
+        + "try{e.scrollIntoView({block:'center',inline:'center'});}catch(x){}"
+        + "try{e.focus({preventScroll:true});}catch(x){}"
+        + "var r=e.getBoundingClientRect();var cx=r.left+r.width/2,cy=r.top+r.height/2;"
+        + "['pointerover','pointerenter','pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){"
+        + "try{e.dispatchEvent(new (t.indexOf('pointer')===0?PointerEvent:MouseEvent)(t,{bubbles:true,cancelable:true,clientX:cx,clientY:cy,view:window}));}catch(x){}});"
+        + "try{if(typeof e.click==='function')e.click();}catch(x){}"
+        + "return 'OK';})(%d)";
+    String out = text(eval(String.format(js, index)));
+    if (out.startsWith("NO_ELEMENT")) return "编号 " + index + " 不存在，先 observe 重新取编号";
+    if (out.startsWith("STALE")) return "编号 " + index + " 已失效（页面变了），重新 observe";
+    Thread.sleep(700);
+    waitSettle(2500);
+    return "已点击 [" + index + "]，页面状态见下一条 observe";
+  }
+
+  private String tap(double pageX, double pageY) throws Exception {
+    final float x = (float) pageX;
+    final float y = (float) pageY;
+    app.runOnUiThread(() -> {
+      try {
+        WebView view = app.web;
+        float scale = view.getScale();
+        float vx = x * scale;
+        float vy = y * scale - view.getScrollY();
+        long now = SystemClock.uptimeMillis();
+        MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, vx, vy, 0);
+        view.dispatchTouchEvent(down);
+        down.recycle();
+        MotionEvent up = MotionEvent.obtain(now, now + 80, MotionEvent.ACTION_UP, vx, vy, 0);
+        view.dispatchTouchEvent(up);
+        up.recycle();
+      } catch (Exception ignored) {}
+    });
+    Thread.sleep(700);
+    return "已在 (" + (int) pageX + "," + (int) pageY + ") 触摸";
+  }
+
+  private String fillIndex(int index, String value, boolean submit) throws Exception {
+    String js = "(function(i,v,s){var A=window.__auv;if(!A||!A.els||!A.els[i])return 'NO_ELEMENT';"
+        + "var e=A.els[i];if(!e.isConnected)return 'STALE';"
+        + "try{e.scrollIntoView({block:'center'});}catch(x){}"
+        + "try{e.focus();}catch(x){}"
+        + "if(e.isContentEditable){e.innerHTML='';e.textContent=v;}"
+        + "else{var p=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
+        + "var d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(e,v);else e.value=v;}"
+        + "['input','change','keyup'].forEach(function(t){e.dispatchEvent(new Event(t,{bubbles:true}));});"
+        + "if(s){if(e.form){if(e.form.requestSubmit)e.form.requestSubmit();else e.form.submit();}"
+        + "else{e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));"
+        + "e.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));}}"
+        + "return 'OK';})(%d,%s,%s)";
+    String out = text(eval(String.format(js, index, JSONObject.quote(value), submit ? "true" : "false")));
+    if (out.startsWith("NO_ELEMENT")) return "编号 " + index + " 不存在，先 observe";
+    if (out.startsWith("STALE")) return "编号 " + index + " 已失效，重新 observe";
+    Thread.sleep(submit ? 1200 : 350);
+    if (submit) waitSettle(6000);
+    return "已写入 " + value.length() + " 字" + (submit ? "并提交" : "");
+  }
+
+  private String insertHtml(int index, String html) throws Exception {
+    String js = "(function(i,h){var A=window.__auv;if(!A||!A.els||!A.els[i])return 'NO_ELEMENT';"
+        + "var e=A.els[i];if(!e.isConnected)return 'STALE';"
+        + "try{e.scrollIntoView({block:'center'});}catch(x){}"
+        + "try{e.focus();}catch(x){}"
+        + "var plain=h.replace(/<[^>]+>/g,' ').replace(/\\s+/g,' ').trim();"
+        + "try{var dt=new DataTransfer();dt.setData('text/html',h);dt.setData('text/plain',plain);"
+        + "var ev=new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true});e.dispatchEvent(ev);"
+        + "if(e.innerHTML&&e.innerHTML.length>plain.length*0.5)return 'PASTE_OK';}catch(x){}"
+        + "try{document.execCommand('insertHTML',false,h);}catch(x){}"
+        + "if(e.innerHTML&&e.innerHTML.length>10)return 'EXEC_OK';"
+        + "if(e.isContentEditable){e.innerHTML=h;return 'INNER_OK';}"
+        + "return 'FAILED';})(%d,%s)";
+    String out = text(eval(String.format(js, index, JSONObject.quote(html))));
+    if (out.startsWith("NO_ELEMENT")) return "编号 " + index + " 不存在，先 observe";
+    if (out.startsWith("STALE")) return "编号 " + index + " 已失效，重新 observe";
+    if (out.startsWith("FAILED")) return "写入失败：该元素不是可编辑区域，换一个编号";
+    Thread.sleep(500);
+    return "已写入 HTML（" + out + "），长度 " + html.length();
+  }
+
+  private String pressKey(String key) throws Exception {
+    String js = "(function(k){var e=document.activeElement||document.body;"
+        + "var codes={Enter:13,Escape:27,Tab:9,ArrowDown:40,ArrowUp:38,Space:32};"
+        + "var c=codes[k]||0;"
+        + "['keydown','keypress','keyup'].forEach(function(t){e.dispatchEvent(new KeyboardEvent(t,{key:k,code:k,keyCode:c,which:c,bubbles:true,cancelable:true}));});"
+        + "if(k==='Enter'&&e.form){if(e.form.requestSubmit)e.form.requestSubmit();else e.form.submit();}"
+        + "return 'OK';})(%s)";
+    text(eval(String.format(js, JSONObject.quote(key))));
+    Thread.sleep(600);
+    return "已发送按键 " + key;
+  }
+
+  private String click(String selector) throws Exception {
+    String js = "(function(s){var e=document.querySelector(s);if(!e)return 'NOT_FOUND';"
+        + "try{e.scrollIntoView({block:'center'});}catch(x){}"
+        + "try{e.focus();}catch(x){}"
+        + "var r=e.getBoundingClientRect();var cx=r.left+r.width/2,cy=r.top+r.height/2;"
+        + "['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){"
+        + "try{e.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,clientX:cx,clientY:cy,view:window}));}catch(x){}});"
+        + "try{if(typeof e.click==='function')e.click();}catch(x){}"
+        + "return 'OK';})(%s)";
+    String out = text(eval(String.format(js, JSONObject.quote(selector))));
+    if (out.startsWith("NOT_FOUND")) return "选择器没命中：" + selector + "，改用 observe 的编号";
+    Thread.sleep(700);
+    waitSettle(2500);
+    return "已点击 " + selector;
+  }
+
+  private String clickText(String needle) throws Exception {
+    String js = "(function(t){var t2=t.toLowerCase();"
+        + "var list=[].slice.call(document.querySelectorAll('a,button,[role=button],[onclick],input[type=submit],input[type=button],span,div'));"
+        + "var hit=list.find(function(e){return ((e.innerText||e.value||'')+'').trim()===t;});"
+        + "if(!hit)hit=list.find(function(e){return ((e.innerText||e.value||'')+'').trim().toLowerCase().indexOf(t2)>=0&&e.children.length<3;});"
+        + "if(!hit)return 'NOT_FOUND';"
+        + "try{hit.scrollIntoView({block:'center'});}catch(x){}"
+        + "try{hit.click();}catch(x){}"
+        + "return 'OK';})(%s)";
+    String out = text(eval(String.format(js, JSONObject.quote(needle))));
+    if (out.startsWith("NOT_FOUND")) return "没找到文字为“" + needle + "”的元素，先 observe 看看";
+    Thread.sleep(700);
+    return "已点击“" + needle + "”";
+  }
+
+  private String scroll(String direction, int times) throws Exception {
+    int n = Math.max(1, Math.min(10, times));
+    String js;
+    if ("top".equalsIgnoreCase(direction)) js = "window.scrollTo({top:0,behavior:'smooth'});'OK'";
+    else if ("bottom".equalsIgnoreCase(direction)) js = "window.scrollTo({top:document.body.scrollHeight,behavior:'smooth'});'OK'";
+    else {
+      String sign = "up".equalsIgnoreCase(direction) ? "-" : "";
+      js = "window.scrollBy({top:" + sign + "Math.round(innerHeight*0.85*" + n + "),behavior:'smooth'});'OK'";
+    }
+    text(eval(js));
+    Thread.sleep(600);
+    return "已滚动到 " + direction;
+  }
+
+  // ---------- 基础原语 ----------
 
   String eval(String code) throws Exception {
     final CountDownLatch latch = new CountDownLatch(1);
@@ -322,16 +603,30 @@ final class AgentEngine {
     }
   }
 
+  /** 等 DOM 稳定：连续两次快照长度一致即认为稳了。 */
+  private void waitSettle(long budgetMs) {
+    long end = System.currentTimeMillis() + budgetMs;
+    int last = -1;
+    int stable = 0;
+    while (System.currentTimeMillis() < end) {
+      int now = text(eval("document.body?document.body.innerText.length:0")).hashCode();
+      if (now == last) {
+        stable++;
+        if (stable >= 2) return;
+      } else {
+        stable = 0;
+        last = now;
+      }
+      try { Thread.sleep(280); } catch (InterruptedException e) { return; }
+    }
+  }
+
   private String navigate(String url) throws Exception {
     if (!(url.startsWith("http://") || url.startsWith("https://"))) return "只接受 http/https 网址";
     app.runOnUiThread(() -> app.web.loadUrl(url));
-    return waitLoad(22000) ? "已打开 " + url + "\n标题：" + text(eval("document.title")) : "页面加载较慢，已继续";
-  }
-
-  private String openTab(String url) throws Exception {
-    app.runOnUiThread(() -> app.newTab(url));
-    Thread.sleep(900);
-    return "已在新标签打开 " + url;
+    boolean ok = waitLoad(25000);
+    String title = text(eval("document.title"));
+    return (ok ? "已打开 " : "加载较慢，先继续：") + url + "\n标题：" + title;
   }
 
   private boolean waitLoad(long millis) throws Exception {
@@ -339,7 +634,7 @@ final class AgentEngine {
     long end = System.currentTimeMillis() + millis;
     while (System.currentTimeMillis() < end) {
       if ("complete".equals(text(eval("document.readyState")))) {
-        Thread.sleep(300);
+        waitSettle(1200);
         return true;
       }
       Thread.sleep(350);
@@ -348,93 +643,25 @@ final class AgentEngine {
   }
 
   private String readPage(int max) throws Exception {
-    String js = "(()=>{const n=document.querySelector('article,main')||document.body;"
-        + "const t=(n.innerText||'').replace(/\\n{3,}/g,'\\n\\n').trim();"
-        + "return t.slice(0," + Math.max(200, max) + ")})()";
-    String out = text(eval(js));
+    String js = "(function(m){var n=document.querySelector('article,main,[role=main]')||document.body;"
+        + "var t=(n.innerText||'').replace(/\\n{3,}/g,'\\n\\n').trim();return t.slice(0,m);})(%d)";
+    String out = text(eval(String.format(js, Math.max(200, max))));
     return out.isEmpty() ? "页面没有可读正文" : out;
-  }
-
-  private String readHtml(String selector, int max) throws Exception {
-    String js = "(()=>{const e=" + (selector.isEmpty() ? "document.documentElement" : "document.querySelector(" + JSONObject.quote(selector) + ")")
-        + ";if(!e)return 'NOT_FOUND';return e.outerHTML.slice(0," + Math.max(200, max) + ")})()";
-    return text(eval(js));
-  }
-
-  private String find(String needle) throws Exception {
-    String js = "(()=>{const t=" + JSONObject.quote(needle) + ".toLowerCase();const out=[];"
-        + "const path=e=>{if(e.id)return '#'+CSS.escape(e.id);let p=[],n=e;"
-        + "while(n&&n.nodeType===1&&p.length<4){let s=n.tagName.toLowerCase();"
-        + "if(n.className&&typeof n.className==='string'){const c=n.className.trim().split(/\\s+/).slice(0,2).join('.');if(c)s+='.'+c;}"
-        + "p.unshift(s);n=n.parentElement;}return p.join(' > ');};"
-        + "document.querySelectorAll('a,button,input,textarea,select,[role=button],[contenteditable=true],[onclick]').forEach(e=>{"
-        + "if(out.length>=12)return;const v=((e.innerText||e.value||e.placeholder||e.getAttribute('aria-label')||e.title||'')+'').trim();"
-        + "if(!v||!v.toLowerCase().includes(t))return;"
-        + "out.push({text:v.slice(0,50),tag:e.tagName.toLowerCase(),selector:path(e)});});"
-        + "return JSON.stringify(out)})()";
-    String raw = text(eval(js));
-    return raw.isEmpty() || raw.equals("[]") ? "没有找到包含“" + needle + "”的可交互元素" : raw;
-  }
-
-  private String click(String selector) throws Exception {
-    String js = "(()=>{const e=document.querySelector(" + JSONObject.quote(selector) + ");if(!e)return 'NOT_FOUND';"
-        + "e.scrollIntoView({block:'center',inline:'center'});e.focus&&e.focus();e.click();"
-        + "const r=e.getBoundingClientRect();return 'OK '+Math.round(r.top)})()";
-    String out = text(eval(js));
-    if (out.startsWith("NOT_FOUND")) return "选择器没命中元素：" + selector;
-    Thread.sleep(600);
-    return "已点击 " + selector;
-  }
-
-  private String clickText(String needle) throws Exception {
-    String js = "(()=>{const t=" + JSONObject.quote(needle) + ";const t2=t.toLowerCase();"
-        + "const list=[...document.querySelectorAll('a,button,[role=button],[onclick],input[type=submit],input[type=button]')];"
-        + "let hit=list.find(e=>((e.innerText||e.value||'')+'').trim()===t);"
-        + "if(!hit)hit=list.find(e=>((e.innerText||e.value||'')+'').trim().toLowerCase().includes(t2));"
-        + "if(!hit)return 'NOT_FOUND';hit.scrollIntoView({block:'center'});hit.click();return 'OK'})()";
-    String out = text(eval(js));
-    if (out.startsWith("NOT_FOUND")) return "没有找到文字为“" + needle + "”的按钮";
-    Thread.sleep(600);
-    return "已点击“" + needle + "”";
-  }
-
-  private String fill(String selector, String value, boolean submit) throws Exception {
-    String js = "(()=>{const e=document.querySelector(" + JSONObject.quote(selector) + ");if(!e)return 'NOT_FOUND';"
-        + "e.focus();const v=" + JSONObject.quote(value) + ";"
-        + "if(e.isContentEditable){e.innerHTML='';e.textContent=v;}"
-        + "else{const p=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
-        + "const d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(e,v);else e.value=v;}"
-        + "e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));"
-        + (submit ? "if(e.form){if(e.form.requestSubmit)e.form.requestSubmit();else e.form.submit();}"
-            + "else{e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,which:13,bubbles:true}));}" : "")
-        + "return 'OK'})()";
-    String out = text(eval(js));
-    if (out.startsWith("NOT_FOUND")) return "选择器没命中输入框：" + selector;
-    Thread.sleep(submit ? 900 : 300);
-    return "已写入 " + value.length() + " 字" + (submit ? "并提交" : "");
-  }
-
-  private String scroll(String direction, int times) throws Exception {
-    int n = Math.max(1, Math.min(6, times));
-    String step = "up".equalsIgnoreCase(direction) ? "-" : "";
-    eval("(()=>{window.scrollBy(0," + step + "Math.round(innerHeight*0.85*" + n + "));return 'OK'})()");
-    Thread.sleep(400);
-    return "已" + ("up".equalsIgnoreCase(direction) ? "向上" : "向下") + "滚动";
   }
 
   private String pageAction(String action) throws Exception {
     if ("back".equalsIgnoreCase(action)) {
       app.runOnUiThread(() -> { if (app.web.canGoBack()) app.web.goBack(); });
-      waitLoad(12000);
+      waitLoad(15000);
       return "已后退";
     }
     if ("forward".equalsIgnoreCase(action)) {
       app.runOnUiThread(() -> { if (app.web.canGoForward()) app.web.goForward(); });
-      waitLoad(12000);
+      waitLoad(15000);
       return "已前进";
     }
     app.runOnUiThread(() -> app.web.reload());
-    waitLoad(15000);
+    waitLoad(18000);
     return "已刷新";
   }
 
@@ -444,30 +671,93 @@ final class AgentEngine {
     return "已等待 " + (ms / 1000.0) + " 秒";
   }
 
+  private String todoWrite(JSONObject a) throws Exception {
+    JSONArray items = a.optJSONArray("items");
+    JSONArray done = a.optJSONArray("done");
+    while (todos.length() > 0) todos.remove(0);
+    StringBuilder sb = new StringBuilder("任务清单：\n");
+    for (int i = 0; items != null && i < items.length(); i++) {
+      boolean finished = false;
+      for (int d = 0; done != null && d < done.length(); d++) if (done.optInt(d, -1) == i) finished = true;
+      JSONObject todo = new JSONObject().put("text", items.optString(i, "")).put("done", finished);
+      todos.put(todo);
+      sb.append(finished ? "☑ " : "☐ ").append(items.optString(i, "")).append('\n');
+    }
+    sink.line("todo", sb.toString().trim());
+    return sb.toString().trim();
+  }
+
+  // ---------- 截图 ----------
+
   private String screenshot() throws Exception {
+    Bitmap shot = capture();
+    if (shot == null) return "截图失败";
+    File file = new File(shotsDir(), "shot-" + System.currentTimeMillis() + ".png");
+    try (OutputStream out = new FileOutputStream(file)) {
+      shot.compress(Bitmap.CompressFormat.PNG, 92, out);
+    }
+    shot.recycle();
+    sink.image(file.getAbsolutePath());
+    return "已截图并显示：" + file.getAbsolutePath();
+  }
+
+  private Bitmap capture() throws Exception {
     final CountDownLatch latch = new CountDownLatch(1);
-    final Bitmap[] shot = new Bitmap[1];
+    final Bitmap[] out = new Bitmap[1];
     app.runOnUiThread(() -> {
       try {
         WebView view = app.web;
-        if (view != null && view.getWidth() > 0) {
-          Bitmap bitmap = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
-          view.draw(new Canvas(bitmap));
-          shot[0] = bitmap;
+        int w = view.getWidth();
+        int h = view.getHeight();
+        if (w <= 0 || h <= 0) { latch.countDown(); return; }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+          int[] loc = new int[2];
+          view.getLocationInWindow(loc);
+          Rect rect = new Rect(loc[0], loc[1], loc[0] + w, loc[1] + h);
+          PixelCopy.request(app.getWindow(), rect, bitmap, result -> {
+            out[0] = result == PixelCopy.SUCCESS ? bitmap : fallbackDraw(view);
+            latch.countDown();
+          }, new Handler(Looper.getMainLooper()));
+        } else {
+          out[0] = fallbackDraw(view);
+          latch.countDown();
         }
-      } catch (Exception ignored) {
+      } catch (Exception e) {
+        latch.countDown();
       }
-      latch.countDown();
     });
     latch.await(15, TimeUnit.SECONDS);
-    if (shot[0] == null) return "截图失败";
-    File file = new File(shotsDir(), "shot-" + System.currentTimeMillis() + ".png");
-    try (OutputStream out = new FileOutputStream(file)) {
-      shot[0].compress(Bitmap.CompressFormat.PNG, 92, out);
+    return out[0];
+  }
+
+  private static Bitmap fallbackDraw(WebView view) {
+    try {
+      Bitmap bitmap = Bitmap.createBitmap(Math.max(1, view.getWidth()), Math.max(1, view.getHeight()), Bitmap.Config.ARGB_8888);
+      view.draw(new Canvas(bitmap));
+      return bitmap;
+    } catch (Exception e) {
+      return null;
     }
-    shot[0].recycle();
-    sink.image(file.getAbsolutePath());
-    return "已截图并显示：" + file.getAbsolutePath();
+  }
+
+  private String snapshotDataUrl() throws Exception {
+    Bitmap shot = capture();
+    if (shot == null) return null;
+    int width = shot.getWidth();
+    int height = shot.getHeight();
+    int target = 760;
+    if (width > target) {
+      int h = Math.max(1, Math.round(height * target / (float) width));
+      Bitmap scaled = Bitmap.createScaledBitmap(shot, target, h, true);
+      shot.recycle();
+      shot = scaled;
+    }
+    java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+    shot.compress(Bitmap.CompressFormat.JPEG, 62, buffer);
+    shot.recycle();
+    String b64 = android.util.Base64.encodeToString(buffer.toByteArray(), android.util.Base64.NO_WRAP);
+    return "data:image/jpeg;base64," + b64;
   }
 
   private File shotsDir() {

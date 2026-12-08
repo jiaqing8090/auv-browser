@@ -26,6 +26,7 @@ final class AgentPanel implements AgentEngine.Sink {
   private final Button send;
   private final CheckBox webToggle;
   private final CheckBox mcpToggle;
+  private final CheckBox visionToggle;
   private final AgentEngine engine;
   private boolean running;
   private int rows;
@@ -78,8 +79,14 @@ final class AgentPanel implements AgentEngine.Sink {
     mcpToggle.setTextSize(12);
     mcpToggle.setChecked(true);
     mcpToggle.setTextColor(0xff235e51);
+    visionToggle = new CheckBox(app);
+    visionToggle.setText("看画面");
+    visionToggle.setTextSize(12);
+    visionToggle.setChecked(true);
+    visionToggle.setTextColor(0xff235e51);
     switches.addView(webToggle, new LinearLayout.LayoutParams(0, -2, 1));
     switches.addView(mcpToggle, new LinearLayout.LayoutParams(0, -2, 1));
+    switches.addView(visionToggle, new LinearLayout.LayoutParams(0, -2, 1));
     column.addView(switches);
 
     scroll = new ScrollView(app);
@@ -111,7 +118,7 @@ final class AgentPanel implements AgentEngine.Sink {
     bottom.addView(send, sendParams);
     column.addView(bottom);
 
-    addRow("可以让我直接动手：打开网址、读页面、点按钮、填表单、写文章排版、签到、生图、调 MCP 工具。", 0xff526660, 12, 10);
+    addRow("直接说事：打开某站、找到签到按钮点掉、把这篇稿子排成小标题加粗列表、生成一张图。我会先看页面再动手，动完回读确认。", 0xff526660, 12, 10);
   }
 
   private String modelLine() {
@@ -168,6 +175,7 @@ final class AgentPanel implements AgentEngine.Sink {
     send.setText("停止");
     engine.webEnabled = webToggle.isChecked();
     engine.mcpEnabled = mcpToggle.isChecked();
+    engine.visionEnabled = visionToggle.isChecked();
     engine.submit(text);
   }
 
@@ -219,6 +227,7 @@ final class AgentPanel implements AgentEngine.Sink {
         case "tool": addRow("▸ " + text, 0xff235e51, 12, 18); break;
         case "result": addRow("  " + text, 0xff6d7c78, 11, 26); break;
         case "warn": addRow(text, 0xffa52630, 12, 10); break;
+        case "todo": addRow(text, 0xff3f4f7a, 12, 16); break;
         default: addRow(text, 0xff526660, 11, 10); break;
       }
     });
