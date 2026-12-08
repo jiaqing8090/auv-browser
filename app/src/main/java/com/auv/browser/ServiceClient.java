@@ -5,6 +5,7 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -136,6 +137,29 @@ final class ServiceClient {
 
     private static String clip(String s) {
         return s == null ? "" : (s.length() > 200 ? s.substring(0, 200) + "…" : s);
+    }
+
+    /** 读错误响应体，把服务商返回的 message 抠出来，方便定位。 */
+    private static String detail(HttpURLConnection connection) {
+        try (InputStream err = connection.getErrorStream()) {
+            if (err == null) return "";
+            BufferedReader reader = new BufferedReader(new InputStreamReader(err, StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null && sb.length() < 800) sb.append(line);
+            String body = sb.toString().trim();
+            if (body.isEmpty()) return "";
+            String msg = body;
+            try {
+                JSONObject json = new JSONObject(body);
+                JSONObject error = json.optJSONObject("error");
+                if (error != null) msg = error.optString("message", error.toString());
+                else msg = json.optString("message", body);
+            } catch (Exception ignored) {}
+            return "：" + clip(msg);
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     /** 提交视频生成任务，返回任务 id（各家字段名不一，统一成 task_id）。 */
@@ -280,7 +304,7 @@ final class ServiceClient {
                 if (mcp != null && (code == 404 || code == 405 || (code >= 300 && code < 400))) {
                     throw new IOException("HTTP " + code + "，请填写最终的 Streamable HTTP MCP 端点");
                 }
-                throw new IOException("HTTP " + code);
+                throw new IOException("HTTP " + code + detail(connection));
             }
             if (mcp != null) {
                 String session = connection.getHeaderField("Mcp-Session-Id");
