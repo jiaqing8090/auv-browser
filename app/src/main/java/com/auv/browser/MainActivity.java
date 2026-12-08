@@ -438,9 +438,10 @@ public class MainActivity extends Activity {
     }
   }
 
-  void scanQr() { try { Intent launch=getPackageManager().getLaunchIntentForPackage("mark.via"); if(launch!=null){ launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(launch); } else { message("未找到已安装的 Via 浏览器"); } } catch(Exception e){ message("无法打开 Via 扫码"); } }
+  void scanQr() { startActivityForResult(new Intent(this,ScanActivity.class),42); }
   @Override protected void onActivityResult(int request,int result,Intent data) {
     super.onActivityResult(request,result,data);
+    if(request==42 && result==RESULT_OK && data!=null){String scanned=data.getStringExtra("scan_result");if(scanned!=null){String target=scanned.trim();if(target.matches("(?i)^https?://.*"))web.loadUrl(target);else if(target.matches("(?i)^[a-z][a-z0-9+.-]*:.*"))message(target);else web.loadUrl(SEARCH+Uri.encode(target));}return;}
     if(request==PICK_FILE && fileChooser!=null){fileChooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));fileChooser=null;return;}
   }
   void sniffResources() {

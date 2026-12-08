@@ -1,0 +1,9 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#171511">
+ <com.journeyapps.barcodescanner.DecoratedBarcodeView android:id="@+id/barcode_scanner" android:layout_width="match_parent" android:layout_height="match_parent" />
+ <LinearLayout android:layout_width="match_parent" android:layout_height="56dp" android:layout_gravity="top" android:gravity="center_vertical" android:paddingStart="14dp" android:background="#33000000">
+  <TextView android:id="@+id/scan_back" android:layout_width="52dp" android:layout_height="match_parent" android:gravity="center" android:text="‹" android:textColor="#FFFFFF" android:textSize="38sp" android:contentDescription="返回" />
+  <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="扫描二维码" android:textColor="#FFFFFF" android:textSize="20sp" android:layout_marginStart="4dp" />
+ </LinearLayout>
+ <TextView android:id="@+id/scan_flash" android:layout_width="64dp" android:layout_height="64dp" android:layout_gravity="bottom|start" android:layout_marginStart="40dp" android:layout_marginBottom="42dp" android:background="@drawable/scan_round_button" android:gravity="center" android:text="▯" android:textColor="#FFFFFF" android:textSize="31sp" android:contentDescription="手电筒" />
+ <TextView android:id="@+id/scan_gallery" android:layout_width="64dp" android:layout_height="64dp" android:layout_gravity="bottom|end" android:layout_marginEnd="40dp" android:layout_marginBottom="42dp" android:background="@drawable/scan_round_button" android:gravity="center" android:text="▱" android:textColor="#FFFFFF" android:textSize="31sp" android:contentDescription="从相册选择二维码" />
+</FrameLayout>
