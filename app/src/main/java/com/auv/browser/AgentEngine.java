@@ -609,7 +609,12 @@ final class AgentEngine {
     int last = -1;
     int stable = 0;
     while (System.currentTimeMillis() < end) {
-      int now = text(eval("document.body?document.body.innerText.length:0")).hashCode();
+      int now;
+      try {
+        now = text(eval("document.body?document.body.innerText.length:0")).hashCode();
+      } catch (Exception e) {
+        return;
+      }
       if (now == last) {
         stable++;
         if (stable >= 2) return;
