@@ -138,6 +138,58 @@ final class ServiceClient {
         return s == null ? "" : (s.length() > 200 ? s.substring(0, 200) + "…" : s);
     }
 
+    /** 提交视频生成任务，返回任务 id（各家字段名不一，统一成 task_id）。 */
+    static JSONObject videoCreate(String base, String token, String model, String prompt, String size, String seconds) throws Exception {
+        String root = base.replaceAll("/+$", "");
+        JSONObject body = new JSONObject().put("model", model).put("prompt", prompt);
+        if (size != null && !size.isEmpty()) body.put("size", size);
+        if (seconds != null && !seconds.isEmpty()) body.put("seconds", seconds);
+        JSONObject response = request(root + "/videos", token, body, null, null, 120000);
+        String id = firstString(response, "id", "task_id", "taskId", "request_id", "job_id");
+        if (id.isEmpty()) {
+            JSONObject data = response.optJSONObject("data");
+            if (data != null) id = firstString(data, "id", "task_id", "taskId", "request_id");
+        }
+        if (id.isEmpty()) throw new IOException("视频接口没有返回任务 id：" + clip(response.toString()));
+        return new JSONObject().put("task_id", id);
+    }
+
+    /** 查视频任务状态，返回 {status, url, b64_json, raw}。status 归一为 done/failed/running。 */
+    static JSONObject videoQuery(String base, String token, String taskId) throws Exception {
+        String root = base.replaceAll("/+$", "");
+        JSONObject response = request(root + "/videos/" + taskId, token, null, null, null, 60000);
+        JSONObject data = response.optJSONObject("data");
+        JSONObject src = data != null ? data : response;
+        String rawStatus = firstString(src, "status", "state", "task_status");
+        if (rawStatus.isEmpty()) rawStatus = firstString(response, "status", "state");
+        String status = normalizeStatus(rawStatus);
+        String url = "";
+        try {
+            JSONObject media = normalizeImage(src);
+            url = media.optString("url", "");
+            if (url.isEmpty()) url = media.optString("b64_json", "");
+        } catch (Exception ignored) {
+            url = firstString(src, "video_url", "url", "videoUrl", "output_url");
+        }
+        return new JSONObject().put("status", status).put("url", url).put("raw_status", rawStatus);
+    }
+
+    private static String normalizeStatus(String s) {
+        String v = s == null ? "" : s.toLowerCase();
+        if (v.contains("succeed") || v.contains("success") || v.contains("done") || v.contains("complete") || "finished".equals(v)) return "done";
+        if (v.contains("fail") || v.contains("error") || v.contains("cancel")) return "failed";
+        return "running";
+    }
+
+    private static String firstString(JSONObject o, String... keys) {
+        if (o == null) return "";
+        for (String k : keys) {
+            String v = o.optString(k, "");
+            if (!v.isEmpty() && !"null".equals(v)) return v;
+        }
+        return "";
+    }
+
     static final class Mcp {
         String endpoint;
         final String token;

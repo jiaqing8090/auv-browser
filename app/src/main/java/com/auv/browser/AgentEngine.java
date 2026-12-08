@@ -334,7 +334,8 @@ final class AgentEngine {
         + "不知道参数就先调一次，返回结构会告诉你字段。\n"
         + "· MCP 返回的 JSON 是给你解析的数据，不要原样粘贴到回答里，只提炼结论。\n"
         + "· 每步只做一个动作，做完立刻看返回，再决定下一步。不要连续盲调同一个工具。\n"
-        + "· 只用完成当前请求必需的工具有：用户没要求图片就不要 image_generate，没要求截图就不要 screenshot。\n"
+        + "· 只用完成当前请求必需的工具有：用户没要求图片就不要 image_generate，没要求视频就不要 video_generate，没要求截图就不要 screenshot。\n"
+        + "· 要视频就调 video_generate（文生视频），它会自己等出结果；等待期间不要重复提交同一个任务。\n"
         + "· 同一份任务清单不要输出第二遍；todo_write 只用一次写、之后只更新 done。\n"
         + "· 长任务可以一直做到 100 步，别做完一半就停；每完成一段先 todo_write 勾掉，再接下一段。\n\n"
         + "结束时用中文写三行以内：做了什么、结果如何、下一步建议。不要复述工具名，不要输出 null 或空行。\n"
@@ -374,6 +375,9 @@ final class AgentEngine {
         two("items", "array", "任务文字数组", "done", "array", "已完成任务的序号数组，可留空"));
     add(out, "image_generate", "用图像模型生成图片并保存到本机",
         two("prompt", "string", "画面描述", "size", "string", "尺寸如 1024x1024，可留空"));
+    add(out, "video_generate", "用视频模型生成短视频（文生视频），提交后自动等它出结果再显示",
+        three("prompt", "string", "画面描述", "size", "string", "分辨率如 1280x720，可留空",
+            "seconds", "string", "时长秒数如 5，可留空"));
     add(out, "save_text", "把文本保存成文件", two("filename", "string", "文件名", "content", "string", "内容"));
     add(out, "clipboard_write", "把文字放进系统剪贴板", obj("text", "string", "文字"));
     add(out, "notify", "在界面上提示用户一句话", obj("text", "string", "提示"));
@@ -496,6 +500,7 @@ final class AgentEngine {
       case "screenshot": return "截图";
       case "todo_write": return "更新清单";
       case "image_generate": return "生成图片";
+      case "video_generate": return "生成视频";
       case "save_text": return "保存文件";
       case "press_key": return "按键";
       case "js": return "调整页面细节";
@@ -544,6 +549,7 @@ final class AgentEngine {
       case "current_url": return text(eval("JSON.stringify({url:location.href,title:document.title})"));
       case "todo_write": return todoWrite(a);
       case "image_generate": return imageGenerate(a.getString("prompt"), a.optString("size", ""));
+      case "video_generate": return videoGenerate(a.getString("prompt"), a.optString("size", ""), a.optString("seconds", ""));
       case "save_text": return saveText(a.getString("filename"), a.optString("content", ""));
       case "clipboard_write": return clipboard(a.getString("text"));
       case "notify": sink.toast(a.optString("text", "")); return "已提示用户";
@@ -1051,6 +1057,54 @@ final class AgentEngine {
     }
     sink.image(file.getAbsolutePath());
     return "图片已生成并显示：" + file.getAbsolutePath();
+  }
+
+  private String videoGenerate(String prompt, String size, String seconds) throws Exception {
+    String base = app.prefs.getString("ai.url", "");
+    String model = app.prefs.getString("ai.video.model", "");
+    if (model.isEmpty()) model = "sora-2";
+    String token = "";
+    try { token = SecretStore.get(app.prefs, "ai.token"); } catch (Exception ignored) {}
+    sink.line("info", "提交视频任务：" + clip(prompt, 60));
+    String taskId;
+    try {
+      taskId = ServiceClient.videoCreate(base, token, model, prompt, size, seconds).optString("task_id");
+    } catch (Exception e) {
+      String m = e.getMessage();
+      throw new Exception("视频任务提交失败：" + (m == null ? "未知原因" : m)
+          + "（检查设置里的视频模型名和 Base URL，接口需支持 /videos）");
+    }
+    sink.step("视频生成中 · 任务 " + taskId);
+    long deadline = System.currentTimeMillis() + 8 * 60 * 1000L;
+    int tick = 0;
+    while (System.currentTimeMillis() < deadline) {
+      if (stopped) return "已停止等待视频任务 " + taskId;
+      Thread.sleep(6000);
+      JSONObject state;
+      try {
+        state = ServiceClient.videoQuery(base, token, taskId);
+      } catch (Exception e) {
+        if (++tick > 3) throw e;
+        continue;
+      }
+      String status = state.optString("status", "running");
+      if ("done".equals(status)) {
+        String url = state.optString("url", "");
+        if (url.isEmpty()) return "视频任务完成但没拿到文件地址，任务号 " + taskId;
+        File file = new File(shotsDir(), "vid-" + System.currentTimeMillis() + ".mp4");
+        if (url.startsWith("http")) downloadTo(url, file);
+        else {
+          byte[] bytes = android.util.Base64.decode(url, android.util.Base64.DEFAULT);
+          try (OutputStream out = new FileOutputStream(file)) { out.write(bytes); }
+        }
+        sink.image(file.getAbsolutePath());
+        return "视频已生成：" + file.getAbsolutePath();
+      }
+      if ("failed".equals(status)) return "视频任务失败：" + state.optString("raw_status", "未知状态");
+      tick++;
+      sink.step("视频生成中 · 已等 " + (tick * 6) + " 秒");
+    }
+    return "视频任务超时（8 分钟），任务号 " + taskId + "，稍后可在服务商后台查结果";
   }
 
   private void downloadTo(String url, File file) throws Exception {

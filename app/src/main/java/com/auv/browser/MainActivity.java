@@ -835,6 +835,7 @@ public class MainActivity extends Activity {
     EditText token = field(panel,mcp ? "Bearer Token（可选）" : "API Key（可选）",saved,true);
     EditText model = mcp ? null : field(panel,"对话模型",prefs.getString("ai.model","gpt-4o-mini"),false);
     EditText imageModel = mcp ? null : field(panel,"图像模型（生图用）",prefs.getString("ai.image.model","gpt-image-1"),false);
+    EditText videoModel = mcp ? null : field(panel,"视频模型（生视频用）",prefs.getString("ai.video.model","sora-2"),false);
     if (!mcp) {
       panel.addView(control("获取模型列表","拉取服务商模型列表",() -> fetchModels(model,endpoint,token)));
       panel.addView(control("获取图像模型","拉取服务商图像模型",() -> fetchModels(imageModel,endpoint,token)));
@@ -868,6 +869,7 @@ public class MainActivity extends Activity {
         SharedPreferences.Editor change=prefs.edit().putString(prefix+".url",url);
         if (model != null) change.putString("ai.model",model.getText().toString().trim()).remove("key");
         if (imageModel != null) change.putString("ai.image.model",imageModel.getText().toString().trim());
+        if (videoModel != null) change.putString("ai.video.model",videoModel.getText().toString().trim());
         SecretStore.put(change,prefix+".token",token.getText().toString().trim());
         change.apply();
         if (!mcp) resetChat();
