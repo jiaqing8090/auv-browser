@@ -1,6 +1,6 @@
 package com.auv.browser;
 
-import android.app.*;import android.os.*;import android.content.*;import android.graphics.Color;import android.net.Uri;import android.view.*;import android.webkit.*;import android.widget.*;import android.text.InputType;import com.google.android.material.floatingactionbutton.FloatingActionButton;import com.google.zxing.integration.android.IntentIntegrator;import com.google.zxing.integration.android.IntentResult;import java.io.*;import java.util.*;import org.json.*;
+import android.app.*;import android.os.*;import android.content.*;import android.graphics.Color;import android.net.Uri;import android.view.*;import android.webkit.*;import android.widget.*;import android.text.InputType;import com.google.android.material.floatingactionbutton.FloatingActionButton;import java.io.*;import java.util.*;import org.json.*;
 
 public class MainActivity extends Activity {
   FrameLayout root; WebView web; EditText address; TextView status; BrowserDb db; AdBlocker adBlocker; LinearLayout aiPanel; SharedPreferences prefs;
@@ -438,11 +438,10 @@ public class MainActivity extends Activity {
     }
   }
 
-  void scanQr() { IntentIntegrator scanner=new IntentIntegrator(this); scanner.setPrompt("将二维码放入框内"); scanner.setBeepEnabled(true); scanner.setOrientationLocked(false); scanner.initiateScan(); }
+  void scanQr() { try { Intent launch=getPackageManager().getLaunchIntentForPackage("mark.via"); if(launch!=null){ launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(launch); } else { message("未找到已安装的 Via 浏览器"); } } catch(Exception e){ message("无法打开 Via 扫码"); } }
   @Override protected void onActivityResult(int request,int result,Intent data) {
     super.onActivityResult(request,result,data);
     if(request==PICK_FILE && fileChooser!=null){fileChooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));fileChooser=null;return;}
-    IntentResult scan=IntentIntegrator.parseActivityResult(request,result,data); if(scan!=null && scan.getContents()!=null){String value=scan.getContents();if(http(value))web.loadUrl(value);else new AlertDialog.Builder(this).setTitle("扫码结果").setMessage(value).setPositiveButton("复制",(d,w)->((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("扫码结果",value))).setNegativeButton("关闭",null).show();}
   }
   void sniffResources() {
     ArrayList<String> items; synchronized(sniffedResources){items=new ArrayList<>(sniffedResources);}
