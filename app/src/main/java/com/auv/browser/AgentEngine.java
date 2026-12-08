@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 final class AgentEngine {
   interface Sink {
     void line(String kind, String text);
+    default void step(String text) {}
     void image(String path);
     void finished();
     void failed(String message);
@@ -61,8 +62,17 @@ final class AgentEngine {
     this.sink = sink;
   }
 
+  static volatile AgentEngine current;
+
+  static void requestStop() {
+    AgentEngine engine = current;
+    if (engine != null) engine.stop();
+  }
+
   void stop() {
     stopped = true;
+    AgentService.stop(app);
+    sink.step("已停止");
   }
 
   void reset() {
@@ -77,6 +87,10 @@ final class AgentEngine {
         runLoop(text);
       } catch (Exception e) {
         sink.failed(friendly(e));
+        sink.step("失败");
+      } finally {
+        current = null;
+        AgentService.stop(app);
       }
     });
   }
@@ -90,6 +104,13 @@ final class AgentEngine {
   }
 
   // ---------- 主循环 ----------
+
+  private static String shortName(String name) {
+    if (name == null) return "";
+    int cut = name.lastIndexOf('_');
+    String tail = cut > 0 && name.startsWith("mcp_") ? name.substring(cut + 1) : name;
+    return tail.length() > 18 ? tail.substring(0, 18) : tail;
+  }
 
   private void runLoop(String text) throws Exception {
     String base = app.prefs.getString("ai.url", "");
@@ -105,6 +126,9 @@ final class AgentEngine {
     buildTools(tools);
     if (mcpEnabled) attachMcp(tools);
 
+    current = this;
+    AgentService.start(app, "AI 正在分析…");
+    sink.step("正在分析…");
     JSONArray messages = new JSONArray();
     messages.put(new JSONObject().put("role", "system").put("content", systemPrompt()));
     for (int i = 0; i < history.length(); i++) messages.put(history.getJSONObject(i));
@@ -113,14 +137,15 @@ final class AgentEngine {
 
     for (int round = 0; round < MAX_ROUNDS; round++) {
       boolean progressed = runRound(base, token, model, tools, messages, round == 0);
-      if (stopped) { sink.line("warn", "已停止"); sink.finished(); return; }
+      if (stopped) { sink.line("warn", "已停止"); sink.step("已停止"); sink.finished(); return; }
       if (!progressed) break;
       if (pendingTodos() == 0) break;
       sink.line("info", "还有 " + pendingTodos() + " 项没做完，继续执行");
       messages.put(new JSONObject().put("role", "user")
-          .put("content", "继续完成剩下的任务项，不要重复已完成的步骤。"));
+          .put("content", "继续完成剩下的任务项，不要重复已完成的步骤，也不要复述之前的清单。"));
     }
 
+    sink.step("完成");
     sink.finished();
   }
 
@@ -152,8 +177,9 @@ final class AgentEngine {
         }
       }
       String content = message.optString("content", "");
+      if ("null".equals(content.trim())) content = "";
       JSONArray calls = message.optJSONArray("tool_calls");
-      if (content != null && !content.trim().isEmpty()) sink.line("ai", content.trim());
+      if (!content.trim().isEmpty()) sink.line("ai", content.trim());
       if (calls == null || calls.length() == 0) {
         remember(content);
         return false;
@@ -169,6 +195,8 @@ final class AgentEngine {
         String name = fn.optString("name", "");
         String raw = fn.optString("arguments", "{}");
         sink.line("tool", describe(name, raw));
+        sink.step("第 " + (step + 1) + " 步 · " + shortName(name));
+        AgentService.update(app, "第 " + (step + 1) + " 步 · " + shortName(name));
         String result;
         try {
           result = runTool(name, new JSONObject(raw == null || raw.trim().isEmpty() ? "{}" : raw));
@@ -176,7 +204,9 @@ final class AgentEngine {
           result = "执行失败：" + friendly(e);
         }
         if (result == null) result = "";
-        if (result.length() > 9000) result = result.substring(0, 9000) + "\n…（已截断）";
+        if (name.startsWith("mcp_") && result.length() > 3500)
+          result = result.substring(0, 3500) + "\n…（结果过长已截断，需要更多就用更精确的参数再查一次）";
+        else if (result.length() > 9000) result = result.substring(0, 9000) + "\n…（已截断）";
         sink.line("result", clip(result, 300));
         messages.put(new JSONObject().put("role", "tool").put("tool_call_id", id)
             .put("name", name).put("content", result));
@@ -276,8 +306,12 @@ final class AgentEngine {
         + "· 遇到登录墙、验证码、付费墙：停下来说清楚卡在哪，不要瞎试。\n"
         + "· 需要图片时调用 image_generate，然后把结果路径告诉用户。\n"
         + "· 名称以 mcp_ 开头的工具来自用户自己连接的 MCP 服务（比如手机上的 MT 管理器），可直接调用；"
-        + "不知道参数就先调一次，返回结构会告诉你字段。\n\n"
-        + "结束时用中文写三行以内：做了什么、结果如何、下一步建议。不要复述工具名。\n"
+        + "不知道参数就先调一次，返回结构会告诉你字段。\n"
+        + "· MCP 返回的 JSON 是给你解析的数据，不要原样粘贴到回答里，只提炼结论。\n"
+        + "· 每步只做一个动作，做完立刻看返回，再决定下一步。不要连续盲调同一个工具。\n"
+        + "· 只用完成当前请求必需的工具有：用户没要求图片就不要 image_generate，没要求截图就不要 screenshot。\n"
+        + "· 同一份任务清单不要输出第二遍；todo_write 只用一次写、之后只更新 done。\n\n"
+        + "结束时用中文写三行以内：做了什么、结果如何、下一步建议。不要复述工具名，不要输出 null 或空行。\n"
         + (webEnabled ? "" : "本轮不允许改动网页，只能阅读和回答。\n");
   }
 
@@ -802,7 +836,11 @@ final class AgentEngine {
       sb.append(finished ? "☑ " : "☐ ").append(items.optString(i, "")).append('\n');
     }
     sink.line("todo", sb.toString().trim());
-    return sb.toString().trim();
+    int total = items == null ? 0 : items.length();
+    int finishedCount = 0;
+    for (int i = 0; i < todos.length(); i++) if (todos.optJSONObject(i).optBoolean("done", false)) finishedCount++;
+    return "清单已更新：共 " + total + " 项，已完成 " + finishedCount + " 项。"
+        + (finishedCount >= total ? "全部完成，直接给用户最终结论。" : "继续做下一项，不要复述清单。");
   }
 
   // ---------- 截图 ----------

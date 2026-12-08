@@ -31,6 +31,7 @@ final class AgentPanel implements AgentEngine.Sink {
   private final LinearLayout column;
   private FrameLayout.LayoutParams sheetParams;
   private boolean running;
+  private TextView statusRow;
   private int rows;
 
   AgentPanel(MainActivity app) {
@@ -99,6 +100,11 @@ final class AgentPanel implements AgentEngine.Sink {
     subtitle.setTextSize(10);
     subtitle.setTextColor(0xff7b8a86);
     titles.addView(subtitle);
+    statusRow = new TextView(app);
+    statusRow.setTextSize(11);
+    statusRow.setTextColor(0xff1f6b58);
+    statusRow.setVisibility(View.GONE);
+    titles.addView(statusRow);
     titles.setOnClickListener(v -> app.provider());
     header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
     Button clear = app.control("清空", "清空对话", this::clear);
@@ -163,6 +169,18 @@ final class AgentPanel implements AgentEngine.Sink {
     addRow("建议选支持工具调用和看图能力的模型（gpt-4o、claude-3.5-sonnet、gemini-2.0-flash、qwen-vl-max 一类）；纯文本模型会自动退化为靠元素编号操作。", 0xff8a6a20, 11, 10);
   }
 
+  @Override public void step(String text) {
+    app.runOnUiThread(() -> {
+      if (statusRow == null) return;
+      if (text == null || text.isEmpty()) { statusRow.setVisibility(View.GONE); return; }
+      statusRow.setText("● " + text);
+      statusRow.setVisibility(View.VISIBLE);
+      if ("完成".equals(text) || "已停止".equals(text) || "失败".equals(text)) {
+        statusRow.postDelayed(() -> statusRow.setVisibility(View.GONE), 5000);
+      }
+    });
+  }
+
   /** 面板高度三档：小、中、大。 */
   void snap(int level) {
     int screenH = app.getResources().getDisplayMetrics().heightPixels;
@@ -193,9 +211,7 @@ final class AgentPanel implements AgentEngine.Sink {
 
   /** 收起面板：停掉正在跑的动作，但保留对话上下文，再次打开接着聊。 */
   void hide() {
-    engine.stop();
-    running = false;
-    send.setText("发送");
+    if (running) app.message("AI 在后台继续跑，通知栏可以看进度或停止");
     ViewGroup parent = (ViewGroup) overlay.getParent();
     if (parent != null) parent.removeView(overlay);
   }
