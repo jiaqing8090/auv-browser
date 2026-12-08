@@ -1,0 +1,232 @@
+package com.auv.browser;
+
+import android.app.AlertDialog;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+/** Agent 面板：对话 + 动作日志 + 图片预览。 */
+final class AgentPanel implements AgentEngine.Sink {
+  private final MainActivity app;
+  private final FrameLayout overlay;
+  private final LinearLayout log;
+  private final ScrollView scroll;
+  private final EditText input;
+  private final Button send;
+  private final CheckBox webToggle;
+  private final CheckBox mcpToggle;
+  private final AgentEngine engine;
+  private boolean running;
+  private int rows;
+
+  AgentPanel(MainActivity app) {
+    this.app = app;
+    this.engine = new AgentEngine(app, this);
+
+    overlay = new FrameLayout(app);
+    overlay.setBackgroundColor(0xfffcfdfb);
+
+    LinearLayout column = new LinearLayout(app);
+    column.setOrientation(LinearLayout.VERTICAL);
+    overlay.addView(column, new FrameLayout.LayoutParams(-1, -1));
+
+    LinearLayout header = new LinearLayout(app);
+    header.setGravity(Gravity.CENTER_VERTICAL);
+    header.setPadding(app.dp(16), app.dp(10), app.dp(10), app.dp(6));
+    TextView title = new TextView(app);
+    title.setText("auv AI");
+    title.setTextColor(0xff182a27);
+    title.setTextSize(17);
+    header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+    Button clear = app.control("清空", "清空对话", this::clear);
+    header.addView(clear, new LinearLayout.LayoutParams(app.dp(52), app.dp(40)));
+    Button close = app.control("关闭", "关闭面板", this::hide);
+    header.addView(close, new LinearLayout.LayoutParams(app.dp(52), app.dp(40)));
+    column.addView(header);
+
+    LinearLayout switches = new LinearLayout(app);
+    switches.setGravity(Gravity.CENTER_VERTICAL);
+    switches.setPadding(app.dp(12), 0, app.dp(12), app.dp(4));
+    webToggle = new CheckBox(app);
+    webToggle.setText("操作网页");
+    webToggle.setTextSize(12);
+    webToggle.setChecked(true);
+    webToggle.setTextColor(0xff235e51);
+    mcpToggle = new CheckBox(app);
+    mcpToggle.setText("MCP 工具");
+    mcpToggle.setTextSize(12);
+    mcpToggle.setChecked(true);
+    mcpToggle.setTextColor(0xff235e51);
+    switches.addView(webToggle, new LinearLayout.LayoutParams(0, -2, 1));
+    switches.addView(mcpToggle, new LinearLayout.LayoutParams(0, -2, 1));
+    column.addView(switches);
+
+    scroll = new ScrollView(app);
+    log = new LinearLayout(app);
+    log.setOrientation(LinearLayout.VERTICAL);
+    log.setPadding(app.dp(6), app.dp(4), app.dp(6), app.dp(8));
+    scroll.addView(log, new FrameLayout.LayoutParams(-1, -2));
+    column.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+    LinearLayout bottom = new LinearLayout(app);
+    bottom.setGravity(Gravity.BOTTOM);
+    bottom.setPadding(app.dp(10), app.dp(4), app.dp(10), app.dp(8));
+    input = new EditText(app);
+    input.setHint("让 auv 去做：写文章排版、签到、生图…");
+    input.setTextSize(14);
+    input.setTextColor(0xff182a27);
+    input.setHintTextColor(0xff7b8a86);
+    input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+    input.setMinLines(1);
+    input.setMaxLines(4);
+    input.setBackground(app.rounded(0xffedf3ef, 18));
+    input.setPadding(app.dp(14), app.dp(8), app.dp(14), app.dp(8));
+    bottom.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+    send = app.control("发送", "发送指令", this::submit);
+    send.setTextColor(0xffffffff);
+    send.setBackground(app.rounded(0xff235e51, 20));
+    LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(app.dp(64), app.dp(44));
+    sendParams.setMargins(app.dp(8), 0, 0, 0);
+    bottom.addView(send, sendParams);
+    column.addView(bottom);
+
+    addRow("可以让我直接动手：打开网址、读页面、点按钮、填表单、写文章排版、签到、生图、调 MCP 工具。", 0xff526660, 12, 10);
+  }
+
+  void show() {
+    ViewGroup parent = app.root;
+    parent.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+    overlay.setAlpha(0f);
+    overlay.animate().alpha(1f).setDuration(160).start();
+  }
+
+  void hide() {
+    engine.stop();
+    ViewGroup parent = (ViewGroup) overlay.getParent();
+    if (parent != null) parent.removeView(overlay);
+  }
+
+  void reset() {
+    clear();
+  }
+
+  private void clear() {
+    engine.stop();
+    engine.reset();
+    log.removeAllViews();
+    rows = 0;
+    running = false;
+    send.setText("发送");
+    addRow("已清空对话。", 0xff526660, 12, 10);
+  }
+
+  private void submit() {
+    if (running) {
+      engine.stop();
+      running = false;
+      send.setText("发送");
+      addRow("已请求停止。", 0xffa52630, 12, 10);
+      return;
+    }
+    String text = input.getText().toString().trim();
+    if (text.isEmpty()) return;
+    if (app.prefs.getString("ai.url", "").isEmpty()) {
+      app.provider();
+      return;
+    }
+    input.setText("");
+    addRow("你：" + text, 0xff182a27, 14, 10);
+    running = true;
+    send.setText("停止");
+    engine.webEnabled = webToggle.isChecked();
+    engine.mcpEnabled = mcpToggle.isChecked();
+    engine.submit(text);
+  }
+
+  private void addRow(String text, int color, float size, int padLeft) {
+    TextView view = new TextView(app);
+    view.setText(text);
+    view.setTextColor(color);
+    view.setTextSize(size);
+    view.setTextIsSelectable(true);
+    view.setPadding(app.dp(padLeft), app.dp(4), app.dp(10), app.dp(4));
+    log.addView(view, new LinearLayout.LayoutParams(-1, -2));
+    rows++;
+    while (rows > 240) {
+      log.removeViewAt(0);
+      rows--;
+    }
+    scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+  }
+
+  private void addImage(String path) {
+    try {
+      final android.graphics.Bitmap bitmap = BitmapFactory.decodeFile(path);
+      if (bitmap == null) return;
+      ImageView view = new ImageView(app);
+      view.setAdjustViewBounds(true);
+      view.setScaleType(ImageView.ScaleType.FIT_START);
+      view.setImageBitmap(bitmap);
+      view.setPadding(app.dp(10), app.dp(6), app.dp(10), app.dp(6));
+      view.setOnClickListener(v -> {
+        ImageView big = new ImageView(app);
+        big.setImageBitmap(bitmap);
+        big.setAdjustViewBounds(true);
+        new AlertDialog.Builder(app).setTitle(path.substring(path.lastIndexOf('/') + 1))
+            .setView(big).setPositiveButton("关闭", null).show();
+      });
+      log.addView(view, new LinearLayout.LayoutParams(-1, -2));
+      rows++;
+      scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+    } catch (Exception ignored) {
+    }
+  }
+
+  // ---------- AgentEngine.Sink ----------
+
+  @Override public void line(String kind, String text) {
+    app.runOnUiThread(() -> {
+      switch (kind) {
+        case "ai": addRow(text, 0xff182a27, 14, 10); break;
+        case "tool": addRow("▸ " + text, 0xff235e51, 12, 18); break;
+        case "result": addRow("  " + text, 0xff6d7c78, 11, 26); break;
+        case "warn": addRow(text, 0xffa52630, 12, 10); break;
+        default: addRow(text, 0xff526660, 11, 10); break;
+      }
+    });
+  }
+
+  @Override public void image(String path) {
+    app.runOnUiThread(() -> addImage(path));
+  }
+
+  @Override public void finished() {
+    app.runOnUiThread(() -> {
+      running = false;
+      send.setText("发送");
+    });
+  }
+
+  @Override public void failed(String message) {
+    app.runOnUiThread(() -> {
+      running = false;
+      send.setText("发送");
+      addRow("失败：" + message, 0xffa52630, 12, 10);
+    });
+  }
+
+  @Override public void toast(String message) {
+    app.runOnUiThread(() -> app.message(message));
+  }
+}

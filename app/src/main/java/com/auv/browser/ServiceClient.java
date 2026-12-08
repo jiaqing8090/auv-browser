@@ -44,6 +44,25 @@ final class ServiceClient {
                 .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
     }
 
+    /** 带 tools 的对话：返回 assistant message（可能含 tool_calls）。 */
+    static JSONObject chatTools(String base, String token, String model, JSONArray messages, JSONArray tools) throws Exception {
+        if (URI.create(base).getRawQuery() != null) throw new IOException("AI 基础地址不能带查询参数");
+        JSONObject body = new JSONObject().put("model", model).put("messages", messages);
+        if (tools != null && tools.length() > 0) body.put("tools", tools).put("tool_choice", "auto");
+        return request(base.replaceAll("/+$", "") + "/chat/completions", token, body, null, null, 120000)
+                .getJSONArray("choices").getJSONObject(0).getJSONObject("message");
+    }
+
+    /** 生图：返回 data[0] 的 url 或 b64_json。 */
+    static JSONObject image(String base, String token, String model, String prompt, String size) throws Exception {
+        JSONObject body = new JSONObject().put("model", model).put("prompt", prompt).put("n", 1);
+        if (size != null && !size.isEmpty()) body.put("size", size);
+        JSONObject response = request(base.replaceAll("/+$", "") + "/images/generations", token, body, null, null, 180000);
+        JSONArray data = response.optJSONArray("data");
+        if (data == null || data.length() == 0) throw new IOException("服务没有返回图片");
+        return data.getJSONObject(0);
+    }
+
     static final class Mcp {
         final String endpoint, token;
         String session;
@@ -74,13 +93,17 @@ final class ServiceClient {
     }
 
     private static JSONObject request(String endpoint, String token, JSONObject body, Mcp mcp, Integer id) throws Exception {
+        return request(endpoint, token, body, mcp, id, 45000);
+    }
+
+    private static JSONObject request(String endpoint, String token, JSONObject body, Mcp mcp, Integer id, int readTimeout) throws Exception {
         if (!(mcp != null ? mcpEndpoint(endpoint) : https(endpoint)))
             throw new IOException(mcp != null ? "请输入 HTTPS，或局域网 HTTP 地址" : "请输入有效的 HTTPS 地址");
         HttpURLConnection connection = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
         try {
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(12000);
-            connection.setReadTimeout(45000);
+            connection.setReadTimeout(readTimeout);
             connection.setRequestProperty("Accept", mcp == null ? "application/json" : "application/json, text/event-stream");
             if (!token.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + token);
             if (mcp != null) {

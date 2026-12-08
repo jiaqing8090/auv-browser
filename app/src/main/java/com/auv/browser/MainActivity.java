@@ -3,7 +3,7 @@ package com.auv.browser;
 import android.app.*;import android.os.*;import android.content.*;import android.graphics.Color;import android.net.Uri;import android.view.*;import android.webkit.*;import android.widget.*;import android.text.InputType;import com.google.android.material.floatingactionbutton.FloatingActionButton;import java.io.*;import java.util.*;import org.json.*;
 
 public class MainActivity extends Activity {
-  FrameLayout root; WebView web; EditText address; TextView status; BrowserDb db; AdBlocker adBlocker; LinearLayout aiPanel; SharedPreferences prefs;
+  FrameLayout root; WebView web; EditText address; TextView status; BrowserDb db; AdBlocker adBlocker; LinearLayout aiPanel; SharedPreferences prefs; AgentPanel agentPanel;
   FrameLayout pages;
   final ArrayList<WebView> openTabs = new ArrayList<>();
   static final int PICK_FILE = 31;
@@ -481,7 +481,7 @@ public class MainActivity extends Activity {
 
   @Override public void onBackPressed() {
     if (fullscreen != null) closeFullscreen();
-    else if (aiPanel != null) toggleAi();
+    else if (agentPanel != null) toggleAi();
     else if (web.canGoBack()) web.goBack();
     else super.onBackPressed();
   }
@@ -625,26 +625,27 @@ public class MainActivity extends Activity {
   }
 
   void settings() {
-    String[] names = {"AI 服务商","MCP 服务","历史记录","下载","页面内查找","分享网页",
+    String[] names = {"AI 服务商","图像模型","MCP 服务器","历史记录","下载","页面内查找","分享网页",
         "电脑模式 · " + (prefs.getBoolean("desktop",false) ? "开启" : "关闭"),"开发者工具","广告拦截 · " + (blocking ? "开启" : "关闭"),"检查更新 · " + BuildConfig.VERSION_NAME, "AI 悬浮入口 · " + (aiButton.getVisibility()==View.VISIBLE ? "显示" : "隐藏")};
     new AlertDialog.Builder(this).setTitle("auv 设置").setItems(names,(d,w) -> {
       switch (w) {
         case 0: provider(); break;
-        case 1: mcp(); break;
-        case 2: history(); break;
-        case 3: downloads(); break;
-        case 4:
+        case 1: imageModel(); break;
+        case 2: mcpServers(); break;
+        case 3: history(); break;
+        case 4: downloads(); break;
+        case 5:
           EditText query = new EditText(this);
           new AlertDialog.Builder(this).setTitle("页面内查找").setView(query)
               .setPositiveButton("查找",(x,y) -> { web.findAllAsync(query.getText().toString()); findControls(); })
               .setNegativeButton("取消",null).show();
           break;
-        case 5: if (web.getUrl()!=null) share(web.getUrl()); break;
-        case 6: setDesktopMode(!prefs.getBoolean("desktop",false)); break;
-        case 7: developerTools(); break;
-        case 8: blocking=!blocking; prefs.edit().putBoolean("blocking",blocking).apply(); web.reload(); break;
-        case 9: checkUpdate(true); break;
-        case 10:
+        case 6: if (web.getUrl()!=null) share(web.getUrl()); break;
+        case 7: setDesktopMode(!prefs.getBoolean("desktop",false)); break;
+        case 8: developerTools(); break;
+        case 9: blocking=!blocking; prefs.edit().putBoolean("blocking",blocking).apply(); web.reload(); break;
+        case 10: checkUpdate(true); break;
+        case 11:
           boolean visible=aiButton.getVisibility()!=View.VISIBLE;
           aiButton.setVisibility(visible?View.VISIBLE:View.GONE);
           prefs.edit().putBoolean("ai.button",visible).apply();
@@ -775,7 +776,8 @@ public class MainActivity extends Activity {
     LinearLayout panel = form();
     EditText endpoint = field(panel,mcp ? "MCP 服务地址" : "API Base URL（含 /v1）",
         prefs.getString(prefix+".url",mcp ? "" : "https://api.openai.com/v1"),false);
-    EditText model = mcp ? null : field(panel,"模型",prefs.getString("ai.model","gpt-4o-mini"),false);
+    EditText model = mcp ? null : field(panel,"对话模型",prefs.getString("ai.model","gpt-4o-mini"),false);
+    EditText imageModel = mcp ? null : field(panel,"图像模型（生图用）",prefs.getString("ai.image.model","gpt-image-1"),false);
     String saved = "";
     try { saved = SecretStore.get(prefs,prefix+".token"); } catch (Exception ignored) { }
     EditText token = field(panel,mcp ? "Bearer Token（可选）" : "API Key（可选）",saved,true);
@@ -807,6 +809,7 @@ public class MainActivity extends Activity {
       try {
         SharedPreferences.Editor change=prefs.edit().putString(prefix+".url",url);
         if (model != null) change.putString("ai.model",model.getText().toString().trim()).remove("key");
+        if (imageModel != null) change.putString("ai.image.model",imageModel.getText().toString().trim());
         SecretStore.put(change,prefix+".token",token.getText().toString().trim());
         change.apply();
         if (!mcp) resetChat();
@@ -817,22 +820,114 @@ public class MainActivity extends Activity {
   }
 
   void provider() { serviceSettings(false); }
-  void mcp() { serviceSettings(true); }
+
+  void imageModel() {
+    LinearLayout panel = form();
+    EditText model = field(panel,"图像模型（生图用）",prefs.getString("ai.image.model","gpt-image-1"),false);
+    TextView tip = tv("");
+    tip.setText("走同一个 AI 服务的 /images/generations 接口，模型名按服务商填，例如 gpt-image-1、dall-e-3、flux-schnell");
+    tip.setTextSize(11);
+    tip.setGravity(Gravity.START);
+    tip.setPadding(dp(4),dp(6),dp(4),dp(4));
+    panel.addView(tip);
+    new AlertDialog.Builder(this).setTitle("图像模型").setView(panel)
+        .setPositiveButton("保存",(d,w) -> {
+          prefs.edit().putString("ai.image.model",model.getText().toString().trim()).apply();
+          message("已保存");
+        }).setNegativeButton("取消",null).show();
+  }
+
+  void mcpServers() {
+    java.util.List<McpHub.Server> list = McpHub.load(prefs);
+    AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("MCP 服务器");
+    if (list.isEmpty()) {
+      builder.setMessage("还没有添加 MCP 服务器。添加后，它的工具会自动出现在 AI 面板里。");
+    } else {
+      String[] items = new String[list.size()];
+      for (int i=0;i<list.size();i++) {
+        McpHub.Server server = list.get(i);
+        items[i] = (server.enabled ? "● " : "○ ") + server.name + "\n" + server.url;
+      }
+      builder.setItems(items,(d,w) -> editServer(list,w));
+    }
+    builder.setNeutralButton("添加",(d,w) -> editServer(list,-1))
+        .setPositiveButton("关闭",null)
+        .setNegativeButton("测试",(d,w) -> checkMcp(true));
+    builder.show();
+  }
+
+  void editServer(java.util.List<McpHub.Server> list,int index) {
+    McpHub.Server server = index < 0 ? new McpHub.Server() : list.get(index);
+    LinearLayout panel = form();
+    EditText name = field(panel,"名称（会成为工具前缀）",server.name,false);
+    EditText url = field(panel,"MCP 端点（Streamable HTTP）",server.url,false);
+    EditText token = field(panel,"Bearer Token（可选）",server.token,true);
+    CheckBox enabled = new CheckBox(this);
+    enabled.setText("启用这个服务器");
+    enabled.setChecked(server.enabled);
+    panel.addView(enabled);
+    AlertDialog dialog = new AlertDialog.Builder(this)
+        .setTitle(index < 0 ? "添加 MCP 服务器" : "编辑 " + server.name)
+        .setView(panel).setPositiveButton("保存",null).setNegativeButton("取消",null)
+        .setNeutralButton(index < 0 ? " " : "删除",null).create();
+    dialog.show();
+    if (index >= 0) {
+      dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+        new AlertDialog.Builder(this).setMessage("删除 " + server.name + "？")
+            .setPositiveButton("删除",(a,b) -> { McpHub.remove(prefs,list,index); dialog.dismiss(); mcpServers(); checkMcp(false); })
+            .setNegativeButton("取消",null).show();
+      });
+    } else {
+      dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(View.GONE);
+    }
+    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+      String n = name.getText().toString().trim();
+      String u = url.getText().toString().trim();
+      if (n.isEmpty()) n = "MCP" + (list.size() + 1);
+      if (!ServiceClient.mcpEndpoint(u)) { url.setError("请输入 HTTPS，或局域网 HTTP 地址"); return; }
+      server.name = n; server.url = u; server.token = token.getText().toString().trim(); server.enabled = enabled.isChecked();
+      if (index < 0) list.add(server);
+      McpHub.save(prefs,list);
+      dialog.dismiss();
+      message("已保存，正在测试连接");
+      checkMcp(true);
+    });
+  }
 
   void checkMcp(boolean manual) {
     int check = ++mcpCheck;
-    String url = prefs.getString("mcp.url","");
-    if (url.isEmpty()) {
-      updateMcpStatus("未连接",0xffa52630,"请先保存 MCP 服务地址。");
+    java.util.List<McpHub.Server> list = McpHub.load(prefs);
+    if (list.isEmpty()) {
+      updateMcpStatus("未连接",0xffa52630,"请先在设置 → MCP 服务器里添加端点。");
       return;
     }
     updateMcpStatus("连接中",0xff535e59,"正在与 MCP 服务握手。");
     request(() -> {
-      ServiceClient.Mcp connection = new ServiceClient.Mcp(url,SecretStore.get(prefs,"mcp.token"));
-      connection.connect();
-      return true;
-    }, connected -> {
-      if (check == mcpCheck) updateMcpStatus("已连接",0xff176144,"最近一次 MCP 握手成功。");
+      StringBuilder good = new StringBuilder();
+      StringBuilder bad = new StringBuilder();
+      int tools = 0;
+      for (McpHub.Server server : list) {
+        if (!server.enabled) continue;
+        try {
+          ServiceClient.Mcp connection = new ServiceClient.Mcp(server.url,server.token);
+          connection.connect();
+          JSONObject result = connection.call("tools/list",new JSONObject());
+          JSONArray found = result.optJSONArray("tools");
+          tools += found == null ? 0 : found.length();
+          good.append(server.name).append(" ");
+        } catch (Exception e) {
+          bad.append(server.name).append("：").append(e.getMessage() == null ? "失败" : e.getMessage()).append("\n");
+        }
+      }
+      return new String[]{good.toString().trim(),bad.toString().trim(),String.valueOf(tools)};
+    }, result -> {
+      if (check != mcpCheck) return;
+      if (result[1].isEmpty()) {
+        updateMcpStatus("已连接 " + result[0] + " · " + result[2] + " 工具",0xff176144,"握手正常，工具已可被 AI 调用。");
+      } else {
+        updateMcpStatus("部分可用 " + result[0],0xffa52630,result[1]);
+        if (manual) message("MCP：" + result[1]);
+      }
     }, error -> {
       if (check != mcpCheck) return;
       updateMcpStatus("未连接",0xffa52630,error);
@@ -852,30 +947,42 @@ public class MainActivity extends Activity {
   }
 
   void discoverTools() {
-    String url=prefs.getString("mcp.url","");
-    if (url.isEmpty()) { message("请先保存 MCP 服务地址"); return; }
+    java.util.List<McpHub.Server> list = McpHub.load(prefs);
+    if (list.isEmpty()) { message("请先添加 MCP 服务器"); return; }
     int check = ++mcpCheck;
     updateMcpStatus("连接中",0xff535e59,"正在读取 MCP 工具列表。");
     request(() -> {
-      ServiceClient.Mcp connection = new ServiceClient.Mcp(url,SecretStore.get(prefs,"mcp.token"));
-      connection.connect();
-      JSONArray tools=new JSONArray();
-      String cursor=null;
-      do {
-        JSONObject params=new JSONObject();
-        if (cursor!=null) params.put("cursor",cursor);
-        JSONObject result=connection.call("tools/list",params);
-        JSONArray batch=result.getJSONArray("tools");
-        for (int i=0;i<batch.length() && tools.length()<200;i++) tools.put(batch.getJSONObject(i));
-        String next=result.optString("nextCursor","");
-        if (next.equals(cursor)) break;
-        cursor=next.isEmpty()?null:next;
-      } while (cursor!=null && tools.length()<200);
+      JSONArray tools = new JSONArray();
+      StringBuilder bad = new StringBuilder();
+      for (McpHub.Server server : list) {
+        if (!server.enabled) continue;
+        try {
+          ServiceClient.Mcp connection = new ServiceClient.Mcp(server.url,server.token);
+          connection.connect();
+          String cursor = null;
+          do {
+            JSONObject params = new JSONObject();
+            if (cursor != null) params.put("cursor",cursor);
+            JSONObject result = connection.call("tools/list",params);
+            JSONArray batch = result.getJSONArray("tools");
+            for (int i=0;i<batch.length() && tools.length()<200;i++) {
+              JSONObject tool = batch.getJSONObject(i);
+              tool.put("server",server.name);
+              tools.put(tool);
+            }
+            String next = result.optString("nextCursor","");
+            if (next.equals(cursor)) break;
+            cursor = next.isEmpty() ? null : next;
+          } while (cursor != null && tools.length()<200);
+        } catch (Exception e) {
+          bad.append(server.name).append(" ").append(e.getMessage()).append("\n");
+        }
+      }
       return tools;
     }, tools -> {
       if (check != mcpCheck) return;
       updateMcpStatus("已连接",0xff176144,"已成功读取 MCP 工具列表。");
-      showTools(url,tools);
+      showTools("",tools);
     }, error -> {
       if (check != mcpCheck) return;
       updateMcpStatus("未连接",0xffa52630,error);
@@ -883,19 +990,24 @@ public class MainActivity extends Activity {
     });
   }
 
-  void showTools(String url,JSONArray tools) {
+  void showTools(String unused,JSONArray tools) {
     String[] names=new String[tools.length()];
-    for (int i=0;i<names.length;i++) names[i]=tools.optJSONObject(i).optString("name");
+    for (int i=0;i<names.length;i++) {
+      JSONObject tool=tools.optJSONObject(i);
+      names[i]=(tool.optString("server","")+" · "+tool.optString("name"));
+    }
     AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("MCP 工具").setNegativeButton("关闭",null);
     if (names.length==0) dialog.setMessage("服务没有提供工具");
-    else dialog.setItems(names,(d,w) -> toolDetails(url,tools.optJSONObject(w)));
+    else dialog.setItems(names,(d,w) -> toolDetails(tools.optJSONObject(w)));
     dialog.show();
   }
 
-  void toolDetails(String url,JSONObject tool) {
+  void toolDetails(JSONObject tool) {
+    final String serverName=tool.optString("server","");
     LinearLayout panel=form();
     TextView details=new TextView(this);
     details.setText(tool.optString("description")+"\n\n"+tool.optString("inputSchema"));
+    details.setTextSize(11);
     panel.addView(details);
     EditText args=new EditText(this);
     args.setHint("JSON 参数");
@@ -903,22 +1015,22 @@ public class MainActivity extends Activity {
     panel.addView(args);
     ScrollView scroll=new ScrollView(this);
     scroll.addView(panel);
-    new AlertDialog.Builder(this).setTitle(tool.optString("name")).setView(scroll).setNegativeButton("取消",null)
-        .setPositiveButton("核对参数",(d,w) -> {
-          try {
-            JSONObject input=new JSONObject(args.getText().toString());
-            String name=tool.getString("name");
-            new AlertDialog.Builder(this).setTitle("执行 MCP 工具？").setMessage(url+"\n"+name+"\n\n"+input.toString(2))
-                .setNegativeButton("取消",null).setPositiveButton("执行一次",(x,y) -> {
-                  if (!url.equals(prefs.getString("mcp.url",""))) return;
-                  request(() -> {
-                    ServiceClient.Mcp connection=new ServiceClient.Mcp(url,SecretStore.get(prefs,"mcp.token"));
-                    connection.connect();
-                    return connection.call("tools/call",new JSONObject().put("name",name).put("arguments",input));
-                  }, result -> new AlertDialog.Builder(this).setTitle("工具结果").setMessage(result.toString())
-                      .setPositiveButton("关闭",null).show(),this::message);
-                }).show();
-          } catch (JSONException e) { message("参数必须是 JSON 对象"); }
+    new AlertDialog.Builder(this).setTitle(serverName+" · "+tool.optString("name")).setView(scroll).setNegativeButton("取消",null)
+        .setPositiveButton("执行一次",(d,w) -> {
+          JSONObject input;
+          try { input=new JSONObject(args.getText().toString()); }
+          catch (Exception e) { message("参数必须是 JSON 对象"); return; }
+          final String toolName=tool.optString("name");
+          McpHub.Server target=null;
+          for (McpHub.Server server : McpHub.load(prefs)) if (server.name.equals(serverName)) target=server;
+          if (target==null) { message("找不到服务器 "+serverName); return; }
+          final McpHub.Server chosen=target;
+          request(() -> {
+            ServiceClient.Mcp connection=new ServiceClient.Mcp(chosen.url,chosen.token);
+            connection.connect();
+            return connection.call("tools/call",new JSONObject().put("name",toolName).put("arguments",input));
+          }, result -> new AlertDialog.Builder(this).setTitle("工具结果").setMessage(result.toString())
+              .setPositiveButton("关闭",null).show(),this::message);
         }).show();
   }
 
@@ -931,121 +1043,13 @@ public class MainActivity extends Activity {
   void resetChat() {
     conversation=new JSONArray();
     transcript="";
-    if (aiPanel!=null) toggleAi();
+    if (agentPanel!=null) agentPanel.reset();
   }
 
   void toggleAi() {
-    if (aiPanel!=null) {
-      chatGeneration++;
-      if (chatRequest!=null) chatRequest.cancel(true);
-      root.removeView(aiPanel);
-      aiPanel=null;
-      return;
-    }
-    aiPanel=form();
-    android.graphics.drawable.GradientDrawable surface=new android.graphics.drawable.GradientDrawable();
-    surface.setColor(0xfff7f5ff);
-    surface.setCornerRadius(dp(22));
-    aiPanel.setBackground(surface);
-    aiPanel.setElevation(dp(12));
-    LinearLayout panel=aiPanel;
-    LinearLayout header=new LinearLayout(this);
-    TextView title=tv("auv AI");
-    title.setTextColor(0xff231a39);
-    header.addView(title,new LinearLayout.LayoutParams(0,dp(46),1));
-    Button close=new Button(this);
-    close.setText("关闭");
-    header.addView(close);
-    close.setOnClickListener(v -> toggleAi());
-    panel.addView(header);
-    ScrollView scroll=new ScrollView(this);
-    TextView output=new TextView(this);
-    output.setTextColor(0xff231a39);
-    output.setTextIsSelectable(true);
-    output.setText(transcript);
-    scroll.addView(output);
-    panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-    CheckBox include=new CheckBox(this);
-    include.setText("附上当前页正文");
-    include.setTextColor(0xff231a39);
-    panel.addView(include);
-    EditText question=field(panel,"输入问题","",false);
-    question.setTextColor(0xff231a39);
-    question.setHintTextColor(0xff605770);
-    Button send=new Button(this);
-    send.setText("发送");
-    panel.addView(send);
-    int width=Math.min(dp(340),root.getWidth()-dp(20));
-    int height=Math.min(dp(400),Math.max(dp(220),root.getHeight()/2));
-    root.addView(panel,new FrameLayout.LayoutParams(width,height,Gravity.TOP|Gravity.LEFT));
-    panel.setX(panelX<0?root.getWidth()-width-dp(10):Math.min(panelX,root.getWidth()-width));
-    panel.setY(panelY<0?dp(86):Math.min(panelY,Math.max(0,root.getHeight()-height)));
-    title.setOnTouchListener(new View.OnTouchListener() {
-      float offsetX,offsetY;
-      public boolean onTouch(View view,android.view.MotionEvent event) {
-        if (event.getAction()==android.view.MotionEvent.ACTION_DOWN) {
-          offsetX=event.getRawX()-panel.getX(); offsetY=event.getRawY()-panel.getY();
-        } else if (event.getAction()==android.view.MotionEvent.ACTION_MOVE) {
-          panelX=Math.max(0,Math.min(event.getRawX()-offsetX,root.getWidth()-panel.getWidth()));
-          panelY=Math.max(0,Math.min(event.getRawY()-offsetY,root.getHeight()-panel.getHeight()));
-          panel.setX(panelX); panel.setY(panelY);
-        } else if (event.getAction()==android.view.MotionEvent.ACTION_UP) view.performClick();
-        return true;
-      }
-    });
-    send.setOnClickListener(v -> {
-      String text=question.getText().toString().trim();
-      if (text.isEmpty()) return;
-      if (prefs.getString("ai.url","").isEmpty()) { provider(); return; }
-      if (include.isChecked()) {
-        WebView source=web;
-        String pageUrl=source.getUrl();
-        new AlertDialog.Builder(this).setTitle("发送网页正文？")
-            .setMessage("当前页可见正文将发送至\n"+prefs.getString("ai.url", ""))
-            .setNegativeButton("取消",null).setPositiveButton("发送",(d,w) -> {
-              send.setEnabled(false);
-              source.evaluateJavascript("(()=>{const n=document.querySelector('article,main')||document.body;return (n?.innerText||'').slice(0,12000)})()", raw -> {
-                if (aiPanel!=panel) return;
-                if (web!=source || !java.util.Objects.equals(pageUrl,source.getUrl())) { send.setEnabled(true); return; }
-                String body="";
-                try { body=String.valueOf(new JSONTokener(raw).nextValue()); } catch (Exception ignored) { }
-                ask(text,text+"\n\n以下是供分析的网页正文：\n"+body,question,output,scroll,send);
-              });
-            }).show();
-      } else ask(text,text,question,output,scroll,send);
-    });
-  }
-
-  void ask(String visible,String prompt,EditText question,TextView output,ScrollView scroll,Button send) {
-    int generation=++chatGeneration;
-    send.setEnabled(false);
-    question.setText("");
-    output.setText(transcript+"你："+visible+"\n\n正在生成…");
-    scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
-    String url=prefs.getString("ai.url","");
-    String model=prefs.getString("ai.model","");
-    try {
-      JSONArray turns=new JSONArray(conversation.toString());
-      turns.put(new JSONObject().put("role","user").put("content",prompt));
-      chatRequest=request(() -> ServiceClient.chat(url,SecretStore.get(prefs,"ai.token"),model,turns),response -> {
-        if (chatGeneration!=generation) return;
-        try {
-          turns.put(new JSONObject().put("role","assistant").put("content",response));
-          while(turns.length()>16) { turns.remove(0); turns.remove(0); }
-          conversation=turns;
-        } catch (JSONException ignored) { }
-        transcript=(transcript+"你："+visible+"\n\nauv AI："+response+"\n\n");
-        if (transcript.length()>32000) transcript=transcript.substring(transcript.length()-32000);
-        output.setText(transcript);
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
-        send.setEnabled(true);
-      }, error -> {
-        if (chatGeneration!=generation) return;
-        output.setText(transcript+"请求失败："+error);
-        question.setText(visible);
-        send.setEnabled(true);
-      });
-    } catch (JSONException e) { send.setEnabled(true); }
+    if (agentPanel != null) { agentPanel.hide(); agentPanel = null; return; }
+    agentPanel = new AgentPanel(this);
+    agentPanel.show();
   }
 
   void checkUpdate(boolean manual) {
