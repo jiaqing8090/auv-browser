@@ -56,8 +56,7 @@ final class AgentEngine {
   }
 
   void reset() {
-    history.length();
-    try { history.clear(); } catch (Exception ignored) {}
+    while (history.length() > 0) history.remove(0);
   }
 
   void submit(String text) {

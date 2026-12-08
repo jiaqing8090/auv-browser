@@ -146,7 +146,7 @@ public class MainActivity extends Activity {
     mcpStatus.setOnClickListener(v -> {
       String details = mcpError;
       new AlertDialog.Builder(this).setTitle(mcpStatus.getText()).setMessage(details)
-          .setNeutralButton("MCP 设置",(d,w) -> mcp())
+          .setNeutralButton("MCP 设置",(d,w) -> mcpServers())
           .setPositiveButton("重新连接",(d,w) -> checkMcp(true))
           .setNegativeButton("关闭",null).show();
     });
@@ -776,11 +776,15 @@ public class MainActivity extends Activity {
     LinearLayout panel = form();
     EditText endpoint = field(panel,mcp ? "MCP 服务地址" : "API Base URL（含 /v1）",
         prefs.getString(prefix+".url",mcp ? "" : "https://api.openai.com/v1"),false);
-    EditText model = mcp ? null : field(panel,"对话模型",prefs.getString("ai.model","gpt-4o-mini"),false);
-    EditText imageModel = mcp ? null : field(panel,"图像模型（生图用）",prefs.getString("ai.image.model","gpt-image-1"),false);
     String saved = "";
     try { saved = SecretStore.get(prefs,prefix+".token"); } catch (Exception ignored) { }
     EditText token = field(panel,mcp ? "Bearer Token（可选）" : "API Key（可选）",saved,true);
+    EditText model = mcp ? null : field(panel,"对话模型",prefs.getString("ai.model","gpt-4o-mini"),false);
+    EditText imageModel = mcp ? null : field(panel,"图像模型（生图用）",prefs.getString("ai.image.model","gpt-image-1"),false);
+    if (!mcp) {
+      panel.addView(control("获取模型列表","拉取服务商模型列表",() -> fetchModels(model,endpoint,token)));
+      panel.addView(control("获取图像模型","拉取服务商图像模型",() -> fetchModels(imageModel,endpoint,token)));
+    }
     TextView inlineStatus = null;
     if (mcp) {
       mcpInlineStatus = inlineStatus = tv("");
@@ -817,6 +821,21 @@ public class MainActivity extends Activity {
         if (mcp) checkMcp(true);
       } catch (Exception e) { message("无法安全保存凭据"); }
     });
+  }
+
+  void fetchModels(EditText target,EditText endpoint,EditText token) {
+    final String base = endpoint.getText().toString().trim();
+    if (!ServiceClient.https(base)) { endpoint.setError("请输入有效的 HTTPS 地址"); return; }
+    final String key = token.getText().toString().trim();
+    message("正在获取模型列表");
+    request(() -> ServiceClient.models(base,key), ids -> {
+      if (ids.length() == 0) { message("服务没有返回任何模型"); return; }
+      final String[] names = new String[ids.length()];
+      for (int i=0;i<names.length;i++) names[i] = ids.optString(i);
+      new AlertDialog.Builder(this).setTitle("选择模型 · 共 " + names.length + " 个")
+          .setItems(names,(d,w) -> target.setText(names[w]))
+          .setNegativeButton("取消",null).show();
+    }, error -> message("获取模型失败：" + error));
   }
 
   void provider() { serviceSettings(false); }

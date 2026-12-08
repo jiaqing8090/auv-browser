@@ -44,6 +44,36 @@ final class ServiceClient {
                 .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
     }
 
+    /** 拉取服务商的模型列表：GET /models。 */
+    static JSONArray models(String base, String token) throws Exception {
+        if (URI.create(base).getRawQuery() != null) throw new IOException("AI 基础地址不能带查询参数");
+        JSONObject response = request(base.replaceAll("/+$", "") + "/models", token, null, null, null);
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        collect(ids, response.optJSONArray("data"));
+        collect(ids, response.optJSONArray("models"));
+        if (ids.isEmpty()) collect(ids, response.optJSONArray("result"));
+        java.util.ArrayList<String> sorted = new java.util.ArrayList<>(ids);
+        java.util.Collections.sort(sorted, String.CASE_INSENSITIVE_ORDER);
+        JSONArray out = new JSONArray();
+        for (String id : sorted) out.put(id);
+        return out;
+    }
+
+    private static void collect(java.util.Set<String> into, JSONArray array) {
+        if (array == null) return;
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject item = array.optJSONObject(i);
+            if (item == null) {
+                String plain = array.optString(i, "");
+                if (!plain.isEmpty()) into.add(plain);
+                continue;
+            }
+            String id = item.optString("id", "");
+            if (id.isEmpty()) id = item.optString("name", "");
+            if (!id.isEmpty()) into.add(id);
+        }
+    }
+
     /** 带 tools 的对话：返回 assistant message（可能含 tool_calls）。 */
     static JSONObject chatTools(String base, String token, String model, JSONArray messages, JSONArray tools) throws Exception {
         if (URI.create(base).getRawQuery() != null) throw new IOException("AI 基础地址不能带查询参数");
