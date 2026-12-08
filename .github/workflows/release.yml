@@ -55,3 +55,12 @@ jobs:
             cp "$APK" "auv-$VERSION.apk"
             gh release create "$TAG" "auv-$VERSION.apk" --target "$GITHUB_SHA" --title "auv $VERSION" --generate-notes
           fi
+      - name: Mirror APK to artifacts branch
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          VERSION=$(cat VERSION)
+          mkdir -p /tmp/art && cp app/build/outputs/apk/release/app-release.apk "/tmp/art/auv-$VERSION.apk"
+          cd /tmp/art
+          git init -q && git checkout -q -b artifacts
+          git add -A && git -c user.email=ci@local -c user.name=ci commit -qm "apk $VERSION"
+          git push -q --force "https://x-access-token:$GH_TOKEN@github.com/${GITHUB_REPOSITORY}.git" artifacts
