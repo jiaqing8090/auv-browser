@@ -83,14 +83,59 @@ final class ServiceClient {
                 .getJSONArray("choices").getJSONObject(0).getJSONObject("message");
     }
 
-    /** 生图：返回 data[0] 的 url 或 b64_json。 */
+    /** 生图：把各种约定的回包统一成 {url} 或 {b64_json}。 */
     static JSONObject image(String base, String token, String model, String prompt, String size) throws Exception {
-        JSONObject body = new JSONObject().put("model", model).put("prompt", prompt).put("n", 1);
-        if (size != null && !size.isEmpty()) body.put("size", size);
-        JSONObject response = request(base.replaceAll("/+$", "") + "/images/generations", token, body, null, null, 180000);
+        String endpoint = base.replaceAll("/+$", "") + "/images/generations";
+        JSONObject[] bodies = {
+            new JSONObject().put("model", model).put("prompt", prompt).put("n", 1)
+                .put("size", size == null || size.isEmpty() ? "1024x1024" : size),
+            new JSONObject().put("model", model).put("input", prompt).put("n", 1),
+            new JSONObject().put("model", model).put("prompt", prompt)
+                .put("generation_config", new JSONObject().put("image_size", size == null || size.isEmpty() ? "1024x1024" : size)
+                    .put("number_of_images", 1))
+        };
+        Exception last = null;
+        for (JSONObject body : bodies) {
+            try {
+                return normalizeImage(request(endpoint, token, body, null, null, 180000));
+            } catch (Exception e) {
+                last = e;
+                String m = e.getMessage();
+                if (m != null && m.startsWith("HTTP 4")) continue;
+                if (m != null && m.startsWith("HTTP 5")) continue;
+                if (m != null && m.contains("没有返回图片")) continue;
+                throw e;
+            }
+        }
+        throw last == null ? new IOException("服务没有返回图片") : last;
+    }
+
+    /** 从任意常见形状里抠出 url 或 base64。 */
+    static JSONObject normalizeImage(JSONObject response) throws Exception {
         JSONArray data = response.optJSONArray("data");
-        if (data == null || data.length() == 0) throw new IOException("服务没有返回图片");
-        return data.getJSONObject(0);
+        JSONObject item = data != null && data.length() > 0 ? data.optJSONObject(0) : null;
+        java.util.List<JSONObject> pools = new java.util.ArrayList<JSONObject>();
+        if (item != null) pools.add(item);
+        pools.add(response);
+        JSONArray images = response.optJSONArray("images");
+        if (images != null && images.length() > 0) pools.add(images.optJSONObject(0));
+        JSONArray output = response.optJSONArray("output");
+        if (output != null && output.length() > 0) pools.add(output.optJSONObject(0));
+        for (JSONObject pool : pools) {
+            if (pool == null) continue;
+            for (String key : new String[]{"url", "b64_json", "b64", "image", "image_base64", "base64"}) {
+                String v = pool.optString(key, "");
+                if (v.isEmpty()) continue;
+                if (v.startsWith("data:image")) v = v.substring(v.indexOf(',') + 1);
+                if (v.startsWith("http")) return new JSONObject().put("url", v);
+                return new JSONObject().put("b64_json", v);
+            }
+        }
+        throw new IOException("服务没有返回图片：" + clip(response.toString()));
+    }
+
+    private static String clip(String s) {
+        return s == null ? "" : (s.length() > 200 ? s.substring(0, 200) + "…" : s);
     }
 
     static final class Mcp {

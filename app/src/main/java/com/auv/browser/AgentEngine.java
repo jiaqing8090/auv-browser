@@ -1031,14 +1031,21 @@ final class AgentEngine {
     String token = "";
     try { token = SecretStore.get(app.prefs, "ai.token"); } catch (Exception ignored) {}
     sink.line("info", "生成图片中：" + clip(prompt, 60));
-    JSONObject data = ServiceClient.image(base, token, model, prompt, size);
+    JSONObject data;
+    try {
+      data = ServiceClient.image(base, token, model, prompt, size);
+    } catch (Exception e) {
+      String m = e.getMessage();
+      throw new Exception("生图失败：" + (m == null ? "未知原因" : m)
+          + "（检查设置里的图像模型名和 Base URL，很多中转只支持 /images/generations 的旧格式）");
+    }
     File file = new File(shotsDir(), "gen-" + System.currentTimeMillis() + ".png");
     String url = data.optString("url", "");
     if (!url.isEmpty()) {
       downloadTo(url, file);
     } else {
       String b64 = data.optString("b64_json", "");
-      if (b64.isEmpty()) return "服务没有返回图片内容";
+      if (b64.isEmpty()) return "生图返回里既没有 url 也没有 base64，检查图像模型是否支持";
       byte[] bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
       try (OutputStream out = new FileOutputStream(file)) { out.write(bytes); }
     }
