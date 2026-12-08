@@ -119,6 +119,7 @@ final class AgentPanel implements AgentEngine.Sink {
     column.addView(bottom);
 
     addRow("直接说事：打开某站、找到签到按钮点掉、把这篇稿子排成小标题加粗列表、生成一张图。我会先看页面再动手，动完回读确认。", 0xff526660, 12, 10);
+    addRow("建议选支持工具调用和看图能力的模型（gpt-4o、claude-3.5-sonnet、gemini-2.0-flash、qwen-vl-max 一类）；纯文本模型会自动退化为靠元素编号操作。", 0xff8a6a20, 11, 10);
   }
 
   private String modelLine() {

@@ -38,8 +38,8 @@ final class AgentEngine {
     void toast(String message);
   }
 
-  private static final int MAX_STEPS = 40;
-  private static final int MAX_ROUNDS = 3;
+  private static final int MAX_STEPS = 24;
+  private static final int MAX_ROUNDS = 2;
   private static final int MAX_IMAGES = 2;
 
   private final MainActivity app;
@@ -108,6 +108,7 @@ final class AgentEngine {
     JSONArray messages = new JSONArray();
     messages.put(new JSONObject().put("role", "system").put("content", systemPrompt()));
     for (int i = 0; i < history.length(); i++) messages.put(history.getJSONObject(i));
+    lastUserText = text;
     messages.put(new JSONObject().put("role", "user").put("content", text));
 
     for (int round = 0; round < MAX_ROUNDS; round++) {
@@ -137,12 +138,24 @@ final class AgentEngine {
     boolean usedTool = false;
     for (int step = 0; step < MAX_STEPS; step++) {
       if (stopped) return false;
-      JSONObject message = ServiceClient.chatTools(base, token, model, messages, tools);
+      JSONObject message;
+      try {
+        message = ServiceClient.chatTools(base, token, model, messages, tools);
+      } catch (Exception e) {
+        if (visionEnabled && hasImages(messages)) {
+          stripImages(messages);
+          visionEnabled = false;
+          sink.line("warn", "当前模型不接受图片输入，已切成纯文本模式：靠 observe 的元素编号操作");
+          message = ServiceClient.chatTools(base, token, model, messages, tools);
+        } else {
+          throw e;
+        }
+      }
       String content = message.optString("content", "");
       JSONArray calls = message.optJSONArray("tool_calls");
       if (content != null && !content.trim().isEmpty()) sink.line("ai", content.trim());
       if (calls == null || calls.length() == 0) {
-        remember(messages, content);
+        remember(content);
         return false;
       }
       messages.put(message);
@@ -174,17 +187,42 @@ final class AgentEngine {
     return usedTool;
   }
 
-  private void remember(JSONArray messages, String content) {
+  private String lastUserText = "";
+
+  private void remember(String content) {
     if (content == null || content.trim().isEmpty()) return;
     try {
-      history.put(new JSONObject().put("role", "user")
-          .put("content", messages.optJSONObject(messages.length() - 1).optString("content", "")));
+      history.put(new JSONObject().put("role", "user").put("content", lastUserText));
       history.put(new JSONObject().put("role", "assistant").put("content", content.trim()));
       while (history.length() > 8) {
         history.remove(0);
         if (history.length() > 0) history.remove(0);
       }
     } catch (Exception ignored) {}
+  }
+
+  private boolean hasImages(JSONArray messages) {
+    for (int i = 0; i < messages.length(); i++) {
+      JSONObject message = messages.optJSONObject(i);
+      if (message == null) continue;
+      Object content = message.opt("content");
+      if (!(content instanceof JSONArray)) continue;
+      JSONArray parts = (JSONArray) content;
+      for (int p = 0; p < parts.length(); p++) {
+        JSONObject part = parts.optJSONObject(p);
+        if (part != null && "image_url".equals(part.optString("type"))) return true;
+      }
+    }
+    return false;
+  }
+
+  private void stripImages(JSONArray messages) {
+    for (int i = messages.length() - 1; i >= 0; i--) {
+      JSONObject message = messages.optJSONObject(i);
+      if (message == null) continue;
+      Object content = message.opt("content");
+      if (content instanceof JSONArray) messages.remove(i);
+    }
   }
 
   private static boolean wantsPicture(String tool) {
