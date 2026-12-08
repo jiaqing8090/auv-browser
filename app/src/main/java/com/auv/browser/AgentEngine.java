@@ -39,8 +39,9 @@ final class AgentEngine {
     void toast(String message);
   }
 
-  private static final int MAX_STEPS = 24;
-  private static final int MAX_ROUNDS = 2;
+  private static final int MAX_STEPS = 60;
+  private static final int MAX_ROUNDS = 4;
+  private static final int SOFT_LIMIT = 100;
   private static final int MAX_IMAGES = 2;
 
   private final MainActivity app;
@@ -135,15 +136,17 @@ final class AgentEngine {
     lastUserText = text;
     messages.put(new JSONObject().put("role", "user").put("content", text));
 
-    for (int round = 0; round < MAX_ROUNDS; round++) {
-      boolean progressed = runRound(base, token, model, tools, messages, round == 0);
+    int used = 0;
+    for (int round = 0; round < MAX_ROUNDS && used < SOFT_LIMIT; round++) {
+      used += runRound(base, token, model, tools, messages);
       if (stopped) { sink.line("warn", "已停止"); sink.step("已停止"); sink.finished(); return; }
-      if (!progressed) break;
+      if (used <= 0) break;
       if (pendingTodos() == 0) break;
-      sink.line("info", "还有 " + pendingTodos() + " 项没做完，继续执行");
+      sink.line("info", "已执行 " + used + " 步，还有 " + pendingTodos() + " 项没做完，继续");
       messages.put(new JSONObject().put("role", "user")
           .put("content", "继续完成剩下的任务项，不要重复已完成的步骤，也不要复述之前的清单。"));
     }
+    if (used >= SOFT_LIMIT) sink.line("warn", "已累计 " + used + " 步，达到本次上限（" + SOFT_LIMIT + " 步）；说“继续”我就接着干");
 
     sink.step("完成");
     sink.finished();
@@ -159,10 +162,10 @@ final class AgentEngine {
   }
 
   /** 跑一轮工具循环，返回是否还该继续。 */
-  private boolean runRound(String base, String token, String model, JSONArray tools, JSONArray messages, boolean first) throws Exception {
-    boolean usedTool = false;
+  private int runRound(String base, String token, String model, JSONArray tools, JSONArray messages) throws Exception {
+    int used = 0;
     for (int step = 0; step < MAX_STEPS; step++) {
-      if (stopped) return false;
+      if (stopped) return used;
       JSONObject message;
       try {
         message = ServiceClient.chatTools(base, token, model, messages, tools);
@@ -182,12 +185,12 @@ final class AgentEngine {
       if (!content.trim().isEmpty()) sink.line("ai", content.trim());
       if (calls == null || calls.length() == 0) {
         remember(content);
-        return false;
+        return used;
       }
       messages.put(message);
-      usedTool = true;
+      used++;
       for (int i = 0; i < calls.length(); i++) {
-        if (stopped) return false;
+        if (stopped) return used;
         JSONObject call = calls.getJSONObject(i);
         String id = call.optString("id", "call" + step + "_" + i);
         JSONObject fn = call.optJSONObject("function");
@@ -213,8 +216,8 @@ final class AgentEngine {
         if (visionEnabled && wantsPicture(name)) attachPicture(messages);
       }
     }
-    sink.line("warn", "这一轮动作达到上限（" + MAX_STEPS + " 步）");
-    return usedTool;
+    sink.line("warn", "这一轮跑满 " + MAX_STEPS + " 步，接着开下一轮");
+    return used;
   }
 
   private String lastUserText = "";
@@ -310,7 +313,8 @@ final class AgentEngine {
         + "· MCP 返回的 JSON 是给你解析的数据，不要原样粘贴到回答里，只提炼结论。\n"
         + "· 每步只做一个动作，做完立刻看返回，再决定下一步。不要连续盲调同一个工具。\n"
         + "· 只用完成当前请求必需的工具有：用户没要求图片就不要 image_generate，没要求截图就不要 screenshot。\n"
-        + "· 同一份任务清单不要输出第二遍；todo_write 只用一次写、之后只更新 done。\n\n"
+        + "· 同一份任务清单不要输出第二遍；todo_write 只用一次写、之后只更新 done。\n"
+        + "· 长任务可以一直做到 100 步，别做完一半就停；每完成一段先 todo_write 勾掉，再接下一段。\n\n"
         + "结束时用中文写三行以内：做了什么、结果如何、下一步建议。不要复述工具名，不要输出 null 或空行。\n"
         + (webEnabled ? "" : "本轮不允许改动网页，只能阅读和回答。\n");
   }
@@ -458,8 +462,18 @@ final class AgentEngine {
   }
 
   private static String describe(String name, String raw) {
-    String flat = raw == null ? "" : raw.replace('\n', ' ');
-    return name + "  " + clip(flat, 110);
+    // Never dump article text, HTML, or MCP arguments into the visible trace.
+    try {
+      JSONObject a = new JSONObject(raw == null || raw.trim().isEmpty() ? "{}" : raw);
+      if (a.has("html")) return "整理并写入正文（HTML，约 " + a.optString("html").length() + " 字符）";
+      if (a.has("text")) return "填写内容（约 " + a.optString("text").length() + " 字）";
+      if (name.startsWith("mcp_")) return "调用连接工具：" + shortName(name);
+      StringBuilder b = new StringBuilder(name);
+      if (a.has("i")) b.append(" · 元素 ").append(a.optInt("i"));
+      if (a.has("url")) b.append(" · ").append(clip(a.optString("url"), 70));
+      if (a.has("direction")) b.append(" · ").append(a.optString("direction"));
+      return b.toString();
+    } catch (Exception ignored) { return name; }
   }
 
   // ---------- 执行 ----------
@@ -626,10 +640,11 @@ final class AgentEngine {
         + "var e=A.els[i];if(!e.isConnected)return 'STALE';"
         + "try{e.scrollIntoView({block:'center'});}catch(x){}"
         + "try{e.focus();}catch(x){}"
-        + "if(e.isContentEditable){e.innerHTML='';e.textContent=v;}"
-        + "else{var p=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
-        + "var d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(e,v);else e.value=v;}"
-        + "['input','change','keyup'].forEach(function(t){e.dispatchEvent(new Event(t,{bubbles:true}));});"
+        + "var p=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:(e instanceof HTMLInputElement?HTMLInputElement.prototype:null);"
+        + "if(p){var d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(e,v);else e.value=v;}"
+        + "else if(e.isContentEditable){try{document.execCommand('selectAll',false,null);document.execCommand('insertText',false,v);}catch(x){}"
+        + "if((e.innerText||'').trim()!==v.trim())e.textContent=v;}else return 'NOT_EDITABLE';"
+        + "['beforeinput','input','change','keyup'].forEach(function(t){try{e.dispatchEvent(new InputEvent(t,{bubbles:true,inputType:'insertText',data:v}));}catch(x){e.dispatchEvent(new Event(t,{bubbles:true}));}});"
         + "if(s){if(e.form){if(e.form.requestSubmit)e.form.requestSubmit();else e.form.submit();}"
         + "else{e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));"
         + "e.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));}}"
@@ -637,6 +652,7 @@ final class AgentEngine {
     String out = text(eval(String.format(js, index, JSONObject.quote(value), submit ? "true" : "false")));
     if (out.startsWith("NO_ELEMENT")) return "编号 " + index + " 不存在，先 observe";
     if (out.startsWith("STALE")) return "编号 " + index + " 已失效，重新 observe";
+    if (out.startsWith("NOT_EDITABLE")) return "编号 " + index + " 不是文本输入区，重新 observe 并选择正文编辑器";
     Thread.sleep(submit ? 1200 : 350);
     if (submit) waitSettle(6000);
     return "已写入 " + value.length() + " 字" + (submit ? "并提交" : "");

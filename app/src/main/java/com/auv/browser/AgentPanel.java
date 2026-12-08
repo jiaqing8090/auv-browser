@@ -55,7 +55,9 @@ final class AgentPanel implements AgentEngine.Sink {
 
     LinearLayout handleWrap = new LinearLayout(app);
     handleWrap.setGravity(Gravity.CENTER);
-    handleWrap.setPadding(0, app.dp(9), 0, app.dp(3));
+    handleWrap.setGravity(Gravity.CENTER | Gravity.BOTTOM);
+    handleWrap.setPadding(0, app.dp(6), 0, app.dp(10));
+    handleWrap.setMinimumHeight(app.dp(56));
     View handle = new View(app);
     handle.setBackground(app.rounded(0xffc3d2cb, 3));
     handleWrap.addView(handle, new LinearLayout.LayoutParams(app.dp(44), app.dp(5)));
@@ -63,21 +65,35 @@ final class AgentPanel implements AgentEngine.Sink {
     handleWrap.setOnTouchListener(new View.OnTouchListener() {
       private float startRawY;
       private int startHeight;
+      private boolean dragging;
 
       @Override public boolean onTouch(View v, android.view.MotionEvent event) {
         switch (event.getActionMasked()) {
           case android.view.MotionEvent.ACTION_DOWN:
             startRawY = event.getRawY();
             startHeight = sheetParams.height;
+            dragging = false;
             return true;
           case android.view.MotionEvent.ACTION_MOVE: {
+            float dy = startRawY - event.getRawY();
+            if (!dragging && Math.abs(dy) < app.dp(4)) return true;
+            dragging = true;
             int max = app.getResources().getDisplayMetrics().heightPixels - app.dp(90);
-            int next = (int) (startHeight + (startRawY - event.getRawY()));
+            int next = (int) (startHeight + dy);
             next = Math.max(app.dp(240), Math.min(max, next));
             sheetParams.height = next;
             column.setLayoutParams(sheetParams);
             return true;
           }
+          case android.view.MotionEvent.ACTION_UP:
+          case android.view.MotionEvent.ACTION_CANCEL:
+            if (!dragging) {
+              int screenH = app.getResources().getDisplayMetrics().heightPixels;
+              if (sheetParams.height < screenH * 0.7f) snap(2);
+              else snap(1);
+            }
+            dragging = false;
+            return true;
           default:
             return false;
         }
@@ -211,7 +227,7 @@ final class AgentPanel implements AgentEngine.Sink {
 
   /** 收起面板：停掉正在跑的动作，但保留对话上下文，再次打开接着聊。 */
   void hide() {
-    if (running) app.message("AI 在后台继续跑，通知栏可以看进度或停止");
+    if (running) app.message("AI 正在后台工作；点悬浮 AI 可查看进度，通知栏可停止");
     ViewGroup parent = (ViewGroup) overlay.getParent();
     if (parent != null) parent.removeView(overlay);
   }
