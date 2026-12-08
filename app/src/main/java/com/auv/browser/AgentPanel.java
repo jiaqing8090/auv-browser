@@ -28,6 +28,8 @@ final class AgentPanel implements AgentEngine.Sink {
   private final CheckBox mcpToggle;
   private final CheckBox visionToggle;
   private final AgentEngine engine;
+  private final LinearLayout column;
+  private FrameLayout.LayoutParams sheetParams;
   private boolean running;
   private int rows;
 
@@ -36,11 +38,50 @@ final class AgentPanel implements AgentEngine.Sink {
     this.engine = new AgentEngine(app, this);
 
     overlay = new FrameLayout(app);
-    overlay.setBackgroundColor(0xfffcfdfb);
+    overlay.setBackgroundColor(0x00000000);
 
-    LinearLayout column = new LinearLayout(app);
+    column = new LinearLayout(app);
     column.setOrientation(LinearLayout.VERTICAL);
-    overlay.addView(column, new FrameLayout.LayoutParams(-1, -1));
+    column.setBackground(app.rounded(0xfffcfdfb, 22));
+    column.setClickable(true);
+    if (android.os.Build.VERSION.SDK_INT >= 21) column.setElevation(app.dp(18));
+
+    int screenH = app.getResources().getDisplayMetrics().heightPixels;
+    sheetParams = new FrameLayout.LayoutParams(-1, Math.round(screenH * 0.56f));
+    sheetParams.gravity = Gravity.BOTTOM;
+    sheetParams.setMargins(app.dp(8), 0, app.dp(8), app.dp(10));
+    overlay.addView(column, sheetParams);
+
+    LinearLayout handleWrap = new LinearLayout(app);
+    handleWrap.setGravity(Gravity.CENTER);
+    handleWrap.setPadding(0, app.dp(9), 0, app.dp(3));
+    View handle = new View(app);
+    handle.setBackground(app.rounded(0xffc3d2cb, 3));
+    handleWrap.addView(handle, new LinearLayout.LayoutParams(app.dp(44), app.dp(5)));
+    column.addView(handleWrap);
+    handleWrap.setOnTouchListener(new View.OnTouchListener() {
+      private float startRawY;
+      private int startHeight;
+
+      @Override public boolean onTouch(View v, android.view.MotionEvent event) {
+        switch (event.getActionMasked()) {
+          case android.view.MotionEvent.ACTION_DOWN:
+            startRawY = event.getRawY();
+            startHeight = sheetParams.height;
+            return true;
+          case android.view.MotionEvent.ACTION_MOVE: {
+            int max = app.getResources().getDisplayMetrics().heightPixels - app.dp(90);
+            int next = (int) (startHeight + (startRawY - event.getRawY()));
+            next = Math.max(app.dp(240), Math.min(max, next));
+            sheetParams.height = next;
+            column.setLayoutParams(sheetParams);
+            return true;
+          }
+          default:
+            return false;
+        }
+      }
+    });
 
     LinearLayout header = new LinearLayout(app);
     header.setGravity(Gravity.CENTER_VERTICAL);
@@ -120,6 +161,14 @@ final class AgentPanel implements AgentEngine.Sink {
 
     addRow("直接说事：打开某站、找到签到按钮点掉、把这篇稿子排成小标题加粗列表、生成一张图。我会先看页面再动手，动完回读确认。", 0xff526660, 12, 10);
     addRow("建议选支持工具调用和看图能力的模型（gpt-4o、claude-3.5-sonnet、gemini-2.0-flash、qwen-vl-max 一类）；纯文本模型会自动退化为靠元素编号操作。", 0xff8a6a20, 11, 10);
+  }
+
+  /** 面板高度三档：小、中、大。 */
+  void snap(int level) {
+    int screenH = app.getResources().getDisplayMetrics().heightPixels;
+    float ratio = level == 0 ? 0.36f : level == 1 ? 0.56f : 0.86f;
+    sheetParams.height = Math.round(screenH * ratio);
+    column.setLayoutParams(sheetParams);
   }
 
   private String modelLine() {
