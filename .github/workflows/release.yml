@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+  issues: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,7 +31,15 @@ jobs:
           echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
           echo "KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"
       - name: Build APK
-        run: gradle :app:assembleRelease --no-daemon
+        run: |
+          set -o pipefail
+          gradle :app:assembleRelease --no-daemon 2>&1 | tee /tmp/build.log
+      - name: Report failure
+        if: failure()
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          tail -n 160 /tmp/build.log > /tmp/err.txt 2>/dev/null || echo "no log" > /tmp/err.txt
+          gh issue create --title "CI failure $GITHUB_SHA" --body-file /tmp/err.txt || true
       - name: Publish release
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
