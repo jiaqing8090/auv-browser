@@ -44,11 +44,21 @@ final class AgentPanel implements AgentEngine.Sink {
     LinearLayout header = new LinearLayout(app);
     header.setGravity(Gravity.CENTER_VERTICAL);
     header.setPadding(app.dp(16), app.dp(10), app.dp(10), app.dp(6));
+    LinearLayout titles = new LinearLayout(app);
+    titles.setOrientation(LinearLayout.VERTICAL);
+    titles.setPadding(app.dp(2), 0, 0, 0);
     TextView title = new TextView(app);
     title.setText("auv AI");
     title.setTextColor(0xff182a27);
     title.setTextSize(17);
-    header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+    titles.addView(title);
+    TextView subtitle = new TextView(app);
+    subtitle.setText(modelLine());
+    subtitle.setTextSize(10);
+    subtitle.setTextColor(0xff7b8a86);
+    titles.addView(subtitle);
+    titles.setOnClickListener(v -> app.provider());
+    header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
     Button clear = app.control("清空", "清空对话", this::clear);
     header.addView(clear, new LinearLayout.LayoutParams(app.dp(52), app.dp(40)));
     Button close = app.control("关闭", "关闭面板", this::hide);
@@ -102,6 +112,13 @@ final class AgentPanel implements AgentEngine.Sink {
     column.addView(bottom);
 
     addRow("可以让我直接动手：打开网址、读页面、点按钮、填表单、写文章排版、签到、生图、调 MCP 工具。", 0xff526660, 12, 10);
+  }
+
+  private String modelLine() {
+    String model = app.prefs.getString("ai.model", "");
+    String image = app.prefs.getString("ai.image.model", "");
+    if (model.isEmpty()) return "未配置模型 · 点这里设置";
+    return model + (image.isEmpty() ? "" : "  ·  生图 " + image) + "  ·  点这里换";
   }
 
   void show() {
