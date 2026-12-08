@@ -526,7 +526,7 @@ public class MainActivity extends Activity {
 
   @Override public void onBackPressed() {
     if (fullscreen != null) closeFullscreen();
-    else if (agentPanel != null) toggleAi();
+    else if (agentPanel != null && agentPanel.isShowing()) toggleAi();
     else if (web.canGoBack()) web.goBack();
     else super.onBackPressed();
   }
