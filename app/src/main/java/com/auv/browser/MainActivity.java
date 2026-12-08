@@ -37,7 +37,6 @@ public class MainActivity extends Activity {
     build();
     checkMcp(false);
     checkUpdate(false);
-    if (Cloud.loggedIn(this)) Cloud.syncNow(this);
   }
 
   int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -1121,11 +1120,6 @@ public class MainActivity extends Activity {
   }
 
   void toggleAi() {
-    if (!Cloud.loggedIn(this)) {
-      message("先登录账号，AI 才能用");
-      new AccountPage(this).show();
-      return;
-    }
     if (agentPanel == null) agentPanel = new AgentPanel(this);
     if (agentPanel.isShowing()) agentPanel.hide();
     else agentPanel.show();
