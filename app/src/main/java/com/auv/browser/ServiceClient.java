@@ -94,7 +94,8 @@ final class ServiceClient {
     }
 
     static final class Mcp {
-        final String endpoint, token;
+        String endpoint;
+        final String token;
         String session;
         String protocol;
         int id;
@@ -102,16 +103,42 @@ final class ServiceClient {
         Mcp(String endpoint, String token) { this.endpoint = endpoint; this.token = token; }
 
         void connect() throws Exception {
-            JSONObject result = call("initialize", new JSONObject().put("protocolVersion", "2025-11-25")
-                    .put("capabilities", new JSONObject())
-                    .put("clientInfo", new JSONObject().put("name", "auv").put("version", BuildConfig.VERSION_NAME)));
-            protocol = result.getString("protocolVersion");
-            request(endpoint, token, new JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"), this, null);
+            Exception last = null;
+            for (String candidate : endpointCandidates(endpoint)) {
+                this.endpoint = candidate;
+                try {
+                    JSONObject result = call("initialize", new JSONObject().put("protocolVersion", "2025-11-25")
+                            .put("capabilities", new JSONObject())
+                            .put("clientInfo", new JSONObject().put("name", "auv").put("version", BuildConfig.VERSION_NAME)));
+                    protocol = result.optString("protocolVersion", "2025-11-25");
+                    request(candidate, token, new JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"), this, null);
+                    return;
+                } catch (Exception e) {
+                    last = e;
+                }
+            }
+            throw last == null ? new IOException("MCP 连接失败") : last;
+        }
+
+        /** 用户可能只填了主机:端口，这里补齐常见端点路径。 */
+        static java.util.List<String> endpointCandidates(String raw) {
+            java.util.ArrayList<String> out = new java.util.ArrayList<>();
+            String base = raw.trim();
+            if (base.isEmpty()) return out;
+            out.add(base);
+            boolean hasPath = base.matches("^[a-zA-Z]+://[^/]+/.+");
+            if (!hasPath) {
+                String stem = base.replaceAll("/+$", "");
+                out.add(stem + "/mcp");
+                out.add(stem + "/mcp/");
+                out.add(stem + "/message");
+            }
+            return out;
         }
 
         JSONObject call(String method, JSONObject params) throws Exception {
             int requestId = ++id;
-            JSONObject response = request(endpoint, token, new JSONObject().put("jsonrpc", "2.0")
+            JSONObject response = request(this.endpoint, token, new JSONObject().put("jsonrpc", "2.0")
                     .put("id", requestId).put("method", method).put("params", params), this, requestId);
             if (response.has("error")) throw new IOException(response.getJSONObject("error").optString("message", "MCP 请求失败"));
             return response.getJSONObject("result");
@@ -127,7 +154,10 @@ final class ServiceClient {
     }
 
     private static JSONObject request(String endpoint, String token, JSONObject body, Mcp mcp, Integer id, int readTimeout) throws Exception {
-        if (!(mcp != null ? mcpEndpoint(endpoint) : https(endpoint)))
+        if (mcp != null && !mcpEndpoint(endpoint))
+            throw new IOException("只接受 HTTPS，或 http://localhost / 局域网 IP（如 http://192.168.1.5:8080/mcp）：" + endpoint);
+        if (mcp == null && !https(endpoint))
+            throw new IOException("请输入有效的 HTTPS 地址");
             throw new IOException(mcp != null ? "请输入 HTTPS，或局域网 HTTP 地址" : "请输入有效的 HTTPS 地址");
         HttpURLConnection connection = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
         try {

@@ -988,7 +988,7 @@ public class MainActivity extends Activity {
           JSONObject result = connection.call("tools/list",new JSONObject());
           JSONArray found = result.optJSONArray("tools");
           tools += found == null ? 0 : found.length();
-          good.append(server.name).append(" ");
+          good.append(server.name).append("(").append(connection.endpoint.replaceAll("^https?://[^/]+", "")).append(")");
         } catch (Exception e) {
           bad.append(server.name).append("：").append(e.getMessage() == null ? "失败" : e.getMessage()).append("\n");
         }
