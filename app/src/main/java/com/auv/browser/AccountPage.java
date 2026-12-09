@@ -68,7 +68,6 @@ final class AccountPage {
     LinearLayout panel = formPanel();
     label(panel, "登录 auv", 20, 0xff1f2a28, true);
     label(panel, "书签自动云端备份，换手机登同一个账号就能取回。", 12, 0xff7b8a86, false);
-    label(panel, "服务端 " + Cloud.base(app), 11, 0xff9aa8a4, false);
     EditText name = input(panel, "用户名（3-24 位）", false);
     EditText pass = input(panel, "密码（至少 6 位）", true);
 

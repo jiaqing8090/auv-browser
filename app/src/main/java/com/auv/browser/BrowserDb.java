@@ -33,10 +33,18 @@ public class BrowserDb extends SQLiteOpenHelper {
   public void addBookmark(String t,String u){
     if (u==null||u.isEmpty()) return;
     SQLiteDatabase db=getWritableDatabase();
+    long now = Math.max(System.currentTimeMillis(), nextDeleteStamp());
     try (Cursor c=db.rawQuery("SELECT id FROM bookmarks WHERE url=? AND deleted=0",new String[]{u})) {
-      if (c.moveToNext()) { db.execSQL("UPDATE bookmarks SET title=?,time=?,dirty=1 WHERE id=?",new Object[]{t,System.currentTimeMillis(),c.getLong(0)}); return; }
+      if (c.moveToNext()) { db.execSQL("UPDATE bookmarks SET title=?,time=?,dirty=1 WHERE id=?",new Object[]{t,now,c.getLong(0)}); return; }
     }
-    db.execSQL("INSERT INTO bookmarks(title,url,time,uid,dirty,deleted) VALUES(?,?,?,?,1,0)",new Object[]{t,u,System.currentTimeMillis(),newUid()});
+    try (Cursor c=db.rawQuery("SELECT id FROM bookmarks WHERE url=? AND deleted=1",new String[]{u})) {
+      if (c.moveToNext()) {
+        db.execSQL("UPDATE bookmarks SET title=?,time=?,uid=?,dirty=1,deleted=0 WHERE id=?",
+            new Object[]{t,now,newUid(),c.getLong(0)});
+        return;
+      }
+    }
+    db.execSQL("INSERT INTO bookmarks(title,url,time,uid,dirty,deleted) VALUES(?,?,?,?,1,0)",new Object[]{t,u,now,newUid()});
   }
 
   static final class Bookmark {
@@ -68,12 +76,21 @@ public class BrowserDb extends SQLiteOpenHelper {
     getWritableDatabase().update("bookmarks",values,"id=?",new String[]{Long.toString(id)});
   }
 
+  /** 取一个严格大于本地最大时间的删除戳，保证墓碑在云端合并时是最新的。 */
+  private long nextDeleteStamp() {
+    try (Cursor c = getReadableDatabase().rawQuery("SELECT MAX(time) FROM bookmarks", null)) {
+      if (c.moveToNext()) return c.getLong(0) + 1;
+    }
+    return System.currentTimeMillis();
+  }
+
   /** 软删除：留墓碑给云端同步，同步成功后才真正消失。 */
   void deleteBookmarks(Collection<Long> ids) {
     SQLiteDatabase database = getWritableDatabase();
     database.beginTransaction();
     try {
-      for (long id : ids) database.execSQL("UPDATE bookmarks SET deleted=1,dirty=1,time=? WHERE id=?",new Object[]{System.currentTimeMillis(),id});
+      long now = Math.max(System.currentTimeMillis(), nextDeleteStamp());
+      for (long id : ids) database.execSQL("UPDATE bookmarks SET deleted=1,dirty=1,time=? WHERE id=?",new Object[]{now,id});
       database.setTransactionSuccessful();
     } finally { database.endTransaction(); }
   }
@@ -111,7 +128,7 @@ public class BrowserDb extends SQLiteOpenHelper {
         try (Cursor c=db.rawQuery("SELECT id,time FROM bookmarks WHERE uid=?",new String[]{uid})) {
           if (c.moveToNext()) {
             long id = c.getLong(0), localAt = c.getLong(1);
-            if (at < localAt) continue;
+            if (at <= localAt) continue;
             if (deleted) db.execSQL("DELETE FROM bookmarks WHERE id=?",new Object[]{id});
             else db.execSQL("UPDATE bookmarks SET title=?,url=?,time=?,dirty=0,deleted=0 WHERE id=?",
                 new Object[]{item.optString("title",""),item.optString("url",""),at,id});
