@@ -30,13 +30,24 @@ final class Cloud {
     return c.getSharedPreferences("settings", Context.MODE_PRIVATE);
   }
 
+  /** 云服务地址：写死在包里，旧版本填过的脏值一律不作数。 */
   static String base(Context c) {
-    String url = prefs(c).getString("cloud.url", DEFAULT_BASE);
-    return url == null ? "" : url.replaceAll("/+$", "");
+    return DEFAULT_BASE;
+  }
+
+  /** 备线回退：主域名连不上时按 FALLBACK_BASES 顺序换线（请求层实现）。 */
+  static String baseAt(int index) {
+    return index < FALLBACK_BASES.length ? FALLBACK_BASES[index] : DEFAULT_BASE;
   }
 
   static void setBase(Context c, String url) {
-    prefs(c).edit().putString("cloud.url", url.replaceAll("/+$", "")).apply();
+    prefs(c).edit().remove("cloud.url").apply();
+  }
+
+  /** 把老版本残留的 cloud.url 脏值清掉，装新包首次启动自动执行。 */
+  static void purgeLegacyBase(Context c) {
+    SharedPreferences p = prefs(c);
+    if (p.contains("cloud.url")) p.edit().remove("cloud.url").apply();
   }
 
   static String token(Context c) {
@@ -76,8 +87,24 @@ final class Cloud {
 
   /** 返回 JSON，失败抛 IOException；错误文案已把服务端原话透传。 */
   private static JSONObject request(Context c, String path, String token, JSONObject body, int timeout) throws Exception {
-    String url = base(c) + path;
-    if (base(c).isEmpty()) throw new IOException("还没设置云服务地址");
+    Exception last = null;
+    for (int i = 0; i < FALLBACK_BASES.length; i++) {
+      try { return requestAt(baseAt(i) + path, token, body, timeout); }
+      catch (java.net.UnknownHostException e) { last = e; }
+      catch (java.net.ConnectException e) { last = e; }
+      catch (java.net.SocketTimeoutException e) { last = e; }
+    }
+    if (last != null) throw doneWith(last);
+    throw new IOException("云服务不可用");
+  }
+
+  private static Exception doneWith(Exception e) {
+    if (e instanceof java.net.UnknownHostException) return new IOException("无法解析服务器地址，检查网络或域名");
+    if (e instanceof java.net.ConnectException) return new IOException("连接云服务失败，检查网络");
+    return new IOException("连接或响应超时");
+  }
+
+  private static JSONObject requestAt(String url, String token, JSONObject body, int timeout) throws Exception {
     HttpURLConnection connection = null;
     try {
       connection = (HttpURLConnection) URI.create(url).toURL().openConnection();

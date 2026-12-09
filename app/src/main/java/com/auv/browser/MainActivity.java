@@ -33,6 +33,7 @@ public class MainActivity extends Activity {
     db = new BrowserDb(this);
     adBlocker = new AdBlocker(this);
     prefs = getSharedPreferences("settings", MODE_PRIVATE);
+    Cloud.purgeLegacyBase(this);
     blocking = prefs.getBoolean("blocking",true);
     build();
     askLegacyStorage();
