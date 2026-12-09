@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** 账号与云同步：注册、登录、书签双向合并。 */
 final class Cloud {
   /** 打包时写死，用户不用填地址。留空则走设置里的 cloud.url。 */
-  static final String DEFAULT_BASE = "https://auv.example.com";
+  static final String DEFAULT_BASE = "https://auv.1108.top";
   private static final Handler handler = new Handler(Looper.getMainLooper());
   private static final AtomicBoolean syncing = new AtomicBoolean(false);
   private static volatile String lastError = "";
