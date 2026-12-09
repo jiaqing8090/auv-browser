@@ -74,7 +74,7 @@ final class MediaClient {
     throw new IOException("试过 " + attempts.size() + " 种生图写法都不通：" + join(errors, 4));
   }
 
-  private static List<Attempt> imageAttempts(String model, String prompt, String dim, String root) {
+  private static List<Attempt> imageAttempts(String model, String prompt, String dim, String root) throws Exception {
     List<Attempt> out = new ArrayList<Attempt>();
     out.add(new Attempt("/images/generations", obj()
         .put("model", model).put("prompt", prompt).put("n", 1).put("size", dim), false));
@@ -102,7 +102,7 @@ final class MediaClient {
     return out;
   }
 
-  private static JSONObject chatImageBody(String model, String prompt) {
+  private static JSONObject chatImageBody(String model, String prompt) throws Exception {
     try {
       JSONObject message = obj().put("role", "user").put("content", prompt);
       JSONArray messages = new JSONArray().put(message);
@@ -184,7 +184,7 @@ final class MediaClient {
     throw new IOException("试过 " + attempts.size() + " 种视频写法都不通：" + join(errors, 4));
   }
 
-  private static List<Attempt> videoAttempts(String model, String prompt, String dim, String length, String root) {
+  private static List<Attempt> videoAttempts(String model, String prompt, String dim, String length, String root) throws Exception {
     List<Attempt> out = new ArrayList<Attempt>();
     out.add(new Attempt("/videos", obj().put("model", model).put("prompt", prompt)
         .put("seconds", length).put("size", dim), false));
