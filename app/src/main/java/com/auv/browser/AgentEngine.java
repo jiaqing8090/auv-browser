@@ -1032,12 +1032,15 @@ final class AgentEngine {
       boolean video = "ai.video.model".equals(prefKey);
       JSONArray ids = ServiceClient.models(base, token);
       String[] keys = video
-          ? new String[]{"sora", "veo", "kling", "seedance", "hailuo", "cogvideo", "hunyuan-video", "video"}
-          : new String[]{"gpt-image", "dall-e", "flux", "seedream", "imagen", "stable-diffusion", "kolors", "image"};
+          ? new String[]{"grok-imagine-video", "sora", "veo", "kling", "seedance", "hailuo", "cogvideo", "hunyuan-video", "wan", "pika", "luma", "video"}
+          : new String[]{"grok-imagine-image", "gpt-image", "dall-e", "flux", "seedream", "imagen", "stable-diffusion", "kolors", "ideogram", "recraft", "qwen-image", "image"};
       for (String key : keys) {
         for (int i = 0; i < ids.length(); i++) {
           String name = ids.optString(i, "");
-          if (name.toLowerCase().contains(key)) {
+          String low = name.toLowerCase();
+          // 视频模型名里常带 image（grok-imagine-video），按种类互斥排除
+          if (video ? (low.contains("image") && !low.contains("video")) : low.contains("video")) continue;
+          if (low.contains(key)) {
             app.prefs.edit().putString(prefKey, name).apply();
             sink.line("info", "自动选中" + (video ? "视频" : "图像") + "模型：" + name);
             return name;
@@ -1066,16 +1069,15 @@ final class AgentEngine {
     sink.line("info", "生成图片中：" + clip(prompt, 60));
     JSONObject data;
     try {
-      data = ServiceClient.image(base, token, model, prompt, size);
+      data = MediaClient.image(base, token, model, prompt, size, app.prefs.getString("ai.image.path", ""));
     } catch (Exception e) {
       String m = e.getMessage();
-      throw new Exception("生图失败：" + (m == null ? "未知原因" : m)
-          + "（检查设置里的图像模型名和 Base URL，很多中转只支持 /images/generations 的旧格式）");
+      throw new Exception("生图失败：" + (m == null ? "未知原因" : m));
     }
     File file = new File(shotsDir(), "gen-" + System.currentTimeMillis() + ".png");
     String url = data.optString("url", "");
     if (!url.isEmpty()) {
-      downloadTo(url, file);
+      MediaClient.download(url, token, file);
     } else {
       String b64 = data.optString("b64_json", "");
       if (b64.isEmpty()) return "生图返回里既没有 url 也没有 base64，检查图像模型是否支持";
@@ -1094,14 +1096,22 @@ final class AgentEngine {
     String token = "";
     try { token = SecretStore.get(app.prefs, "ai.token"); } catch (Exception ignored) {}
     sink.line("info", "提交视频任务：" + clip(prompt, 60));
-    String taskId;
+    JSONObject created;
     try {
-      taskId = ServiceClient.videoCreate(base, token, model, prompt, size, seconds).optString("task_id");
+      created = MediaClient.videoCreate(base, token, model, prompt, size, seconds, app.prefs.getString("ai.video.path", ""));
     } catch (Exception e) {
       String m = e.getMessage();
-      throw new Exception("视频任务提交失败：" + (m == null ? "未知原因" : m)
-          + "（检查设置里的视频模型名和 Base URL，接口需支持 /videos）");
+      throw new Exception("视频任务提交失败：" + (m == null ? "未知原因" : m));
     }
+    String taskId = created.optString("task_id", "");
+    String early = created.optString("url", "");
+    if (!early.isEmpty()) {
+      File ready = new File(shotsDir(), "vid-" + System.currentTimeMillis() + ".mp4");
+      MediaClient.download(early, token, ready);
+      sink.image(ready.getAbsolutePath());
+      return "视频已生成：" + ready.getAbsolutePath();
+    }
+    if (taskId.isEmpty()) throw new Exception("视频接口没返回任务号，也没给成品地址");
     sink.step("视频生成中 · 任务 " + taskId);
     long deadline = System.currentTimeMillis() + 8 * 60 * 1000L;
     int tick = 0;
@@ -1110,7 +1120,7 @@ final class AgentEngine {
       Thread.sleep(6000);
       JSONObject state;
       try {
-        state = ServiceClient.videoQuery(base, token, taskId);
+        state = MediaClient.videoQuery(base, token, taskId, "");
       } catch (Exception e) {
         if (++tick > 3) throw e;
         continue;
@@ -1118,11 +1128,14 @@ final class AgentEngine {
       String status = state.optString("status", "running");
       if ("done".equals(status)) {
         String url = state.optString("url", "");
-        if (url.isEmpty()) return "视频任务完成但没拿到文件地址，任务号 " + taskId;
         File file = new File(shotsDir(), "vid-" + System.currentTimeMillis() + ".mp4");
-        if (url.startsWith("http")) downloadTo(url, file);
-        else {
+        if (!url.isEmpty() && url.startsWith("http")) {
+          MediaClient.download(url, token, file);
+        } else if (!url.isEmpty()) {
           byte[] bytes = android.util.Base64.decode(url, android.util.Base64.DEFAULT);
+          try (OutputStream out = new FileOutputStream(file)) { out.write(bytes); }
+        } else {
+          byte[] bytes = MediaClient.fetchContent(base, token, taskId, state.optString("_route", ""));
           try (OutputStream out = new FileOutputStream(file)) { out.write(bytes); }
         }
         sink.image(file.getAbsolutePath());

@@ -836,6 +836,8 @@ public class MainActivity extends Activity {
     EditText model = mcp ? null : field(panel,"对话模型",prefs.getString("ai.model","gpt-4o-mini"),false);
     EditText imageModel = mcp ? null : field(panel,"图像模型（生图用）",prefs.getString("ai.image.model",""),false);
     EditText videoModel = mcp ? null : field(panel,"视频模型（生视频用）",prefs.getString("ai.video.model",""),false);
+    EditText imagePath = mcp ? null : field(panel,"图像接口路径（留空自动试探）",prefs.getString("ai.image.path",""),false);
+    EditText videoPath = mcp ? null : field(panel,"视频接口路径（留空自动试探）",prefs.getString("ai.video.path",""),false);
     if (!mcp) {
       LinearLayout fetchRow = new LinearLayout(this);
       fetchRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -851,7 +853,7 @@ public class MainActivity extends Activity {
       fetchRow.addView(videoFetch,cell);
       fetchRow.addView(allFetch,cell);
       panel.addView(fetchRow);
-      TextView fetchHint = tv("一次 /models 请求按名字筛：图像看 image/dall/flux/sd/seedream，视频看 video/sora/veo/kling/wan/hailuo/seedance");
+      TextView fetchHint = tv("留空就按 /images/generations、/chat/completions、/videos、/video/generations 等常见写法逐个试，成功的路径会自动记住。模型名按服务商填，例如 grok-imagine-image、grok-imagine-video-1.5。");
       fetchHint.setTextSize(10);
       fetchHint.setGravity(Gravity.START);
       fetchHint.setPadding(dp(4),0,dp(4),dp(6));
@@ -887,6 +889,8 @@ public class MainActivity extends Activity {
         if (model != null) change.putString("ai.model",model.getText().toString().trim()).remove("key");
         if (imageModel != null) change.putString("ai.image.model",imageModel.getText().toString().trim());
         if (videoModel != null) change.putString("ai.video.model",videoModel.getText().toString().trim());
+        if (imagePath != null) change.putString("ai.image.path",imagePath.getText().toString().trim());
+        if (videoPath != null) change.putString("ai.video.path",videoPath.getText().toString().trim());
         SecretStore.put(change,prefix+".token",token.getText().toString().trim());
         change.apply();
         if (!mcp) resetChat();
@@ -929,8 +933,9 @@ public class MainActivity extends Activity {
     if ("all".equals(kind)) return true;
     String n = name.toLowerCase();
     if ("image".equals(kind)) {
-      String[] keys = {"image", "dall-e", "flux", "stable-diffusion", "sd3", "sdxl", "seedream", "kolors",
-          "midjourney", "mj", "ideogram", "recraft", "imagen", "gpt-4o-image", "qwen-image"};
+      if (n.contains("video")) return false;
+      String[] keys = {"image", "imagine", "dall-e", "flux", "stable-diffusion", "sd3", "sdxl", "seedream",
+          "kolors", "midjourney", "mj", "ideogram", "recraft", "imagen", "gpt-4o-image", "qwen-image"};
       for (String k : keys) if (n.contains(k)) return true;
       return false;
     }

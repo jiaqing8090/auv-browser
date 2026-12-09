@@ -270,6 +270,15 @@ final class ServiceClient {
         return request(endpoint, "", null, null, null);
     }
 
+    /** 供 MediaClient 用的裸调用：任意路径、任意体。 */
+    static JSONObject rawPost(String endpoint, String token, JSONObject body, int timeout) throws Exception {
+        return request(endpoint, token, body, null, null, timeout);
+    }
+
+    static JSONObject rawGet(String endpoint, String token, int timeout) throws Exception {
+        return request(endpoint, token, null, null, null, timeout);
+    }
+
     private static JSONObject request(String endpoint, String token, JSONObject body, Mcp mcp, Integer id) throws Exception {
         return request(endpoint, token, body, mcp, id, 45000);
     }
