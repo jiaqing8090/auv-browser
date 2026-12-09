@@ -1214,25 +1214,58 @@ public class MainActivity extends Activity {
   void scheduleSync() { Cloud.scheduleSync(this); }
 
   void checkUpdate(boolean manual) {
+    request(() -> Cloud.updateInfo(this), meta -> {
+      String tag = meta.optString("version", "").trim();
+      String link = meta.optString("url", "").trim();
+      String notes = meta.optString("notes", "").trim();
+      if (tag.isEmpty() || link.isEmpty()) {
+        fallbackGithubUpdate(manual);
+        return;
+      }
+      if (versionCode(tag) <= BuildConfig.VERSION_CODE) {
+        if (manual) message("当前已是最新版本（" + BuildConfig.VERSION_NAME + "）");
+        return;
+      }
+      String filename = "auv-" + tag.replaceAll("^v", "") + ".apk";
+      status.setText("auv  ·  " + tag + " 可更新");
+      status.setVisibility(View.VISIBLE);
+      status.setOnClickListener(v -> checkUpdate(true));
+      if (!manual) return;
+      new AlertDialog.Builder(this).setTitle("更新到 " + tag)
+          .setMessage((notes.isEmpty() ? "" : notes + "\n\n")
+              + "下载完成后，在下载列表打开 APK，由 Android 安装器确认更新。")
+          .setNegativeButton("取消", null)
+          .setPositiveButton("下载", (d, w) ->
+              download(link, null, null, "application/vnd.android.package-archive", filename)).show();
+    }, error -> {
+      if (manual) message("检查更新失败：" + error);
+      else fallbackGithubUpdate(false);
+    });
+  }
+
+  /** 后台没配版本时的旧路子（仓库公开才可用），失败就安静跳过。 */
+  void fallbackGithubUpdate(boolean manual) {
     request(() -> ServiceClient.get("https://api.github.com/repos/jiaqing8090/auv-browser/releases/latest"), release -> {
-      String tag=release.optString("tag_name");
-      if (versionCode(tag)<=BuildConfig.VERSION_CODE) { if (manual) message("当前已是最新版本"); return; }
-      JSONArray assets=release.optJSONArray("assets");
-      String filename="auv-"+tag.substring(1)+".apk";
-      String expected="https://github.com/jiaqing8090/auv-browser/releases/download/"+tag+"/"+filename;
-      for (int i=0;assets!=null && i<assets.length();i++) {
-        JSONObject asset=assets.optJSONObject(i);
-        if (asset==null || !expected.equals(asset.optString("browser_download_url"))) continue;
+      String tag = release.optString("tag_name");
+      if (versionCode(tag) <= BuildConfig.VERSION_CODE) { if (manual) message("当前已是最新版本"); return; }
+      JSONArray assets = release.optJSONArray("assets");
+      String filename = "auv-" + tag.substring(1) + ".apk";
+      String expected = "https://github.com/jiaqing8090/auv-browser/releases/download/" + tag + "/" + filename;
+      for (int i = 0; assets != null && i < assets.length(); i++) {
+        JSONObject asset = assets.optJSONObject(i);
+        if (asset == null || !expected.equals(asset.optString("browser_download_url"))) continue;
         status.setText("auv  ·  " + tag + " 可更新");
         status.setVisibility(View.VISIBLE);
         status.setOnClickListener(v -> checkUpdate(true));
         if (manual) new AlertDialog.Builder(this).setTitle("更新到 " + tag)
             .setMessage("下载完成后，在下载列表打开 APK，由 Android 安装器确认更新。")
-            .setNegativeButton("取消",null).setPositiveButton("下载",(d,w) -> download(expected,null,null,"application/vnd.android.package-archive",filename)).show();
+            .setNegativeButton("取消", null)
+            .setPositiveButton("下载", (d, w) ->
+                download(expected, null, null, "application/vnd.android.package-archive", filename)).show();
         return;
       }
       if (manual) message("发现新版本，APK 尚未发布");
-    },error -> { if (manual) message("检查更新失败："+error); });
+    }, error -> { if (manual) message("检查更新失败：" + error); });
   }
 
   static int versionCode(String tag) {

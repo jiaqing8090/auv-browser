@@ -147,6 +147,11 @@ final class Cloud {
     }
   }
 
+  /** 查后台配置的最新版本信息 {version, url, notes}，仓库私有时也照常可用。 */
+  static JSONObject updateInfo(Context c) throws Exception {
+    return request(c, "/api/version", "", null, 8000);
+  }
+
   static JSONObject register(Context c, String username, String password) throws Exception {
     JSONObject body = new JSONObject().put("username", username).put("password", password)
         .put("device", android.os.Build.MODEL == null ? "Android" : android.os.Build.MODEL);
