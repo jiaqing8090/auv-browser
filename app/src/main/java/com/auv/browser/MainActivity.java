@@ -834,11 +834,28 @@ public class MainActivity extends Activity {
     try { saved = SecretStore.get(prefs,prefix+".token"); } catch (Exception ignored) { }
     EditText token = field(panel,mcp ? "Bearer Token（可选）" : "API Key（可选）",saved,true);
     EditText model = mcp ? null : field(panel,"对话模型",prefs.getString("ai.model","gpt-4o-mini"),false);
-    EditText imageModel = mcp ? null : field(panel,"图像模型（生图用）",prefs.getString("ai.image.model","gpt-image-1"),false);
-    EditText videoModel = mcp ? null : field(panel,"视频模型（生视频用）",prefs.getString("ai.video.model","sora-2"),false);
+    EditText imageModel = mcp ? null : field(panel,"图像模型（生图用）",prefs.getString("ai.image.model",""),false);
+    EditText videoModel = mcp ? null : field(panel,"视频模型（生视频用）",prefs.getString("ai.video.model",""),false);
     if (!mcp) {
-      panel.addView(control("获取模型列表","拉取服务商模型列表",() -> fetchModels(model,endpoint,token)));
-      panel.addView(control("获取图像模型","拉取服务商图像模型",() -> fetchModels(imageModel,endpoint,token)));
+      LinearLayout fetchRow = new LinearLayout(this);
+      fetchRow.setOrientation(LinearLayout.HORIZONTAL);
+      fetchRow.setGravity(Gravity.CENTER_VERTICAL);
+      fetchRow.setPadding(0,dp(4),0,dp(4));
+      Button chatFetch = control("对话","从模型列表里挑对话模型",() -> fetchModels(model,endpoint,token,"chat"));
+      Button imageFetch = control("图像","从模型列表里挑图像模型",() -> fetchModels(imageModel,endpoint,token,"image"));
+      Button videoFetch = control("视频","从模型列表里挑视频模型",() -> fetchModels(videoModel,endpoint,token,"video"));
+      Button allFetch = control("全部","先拉一次完整模型列表",() -> fetchModels(null,endpoint,token,"all"));
+      LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0,dp(40),1);
+      fetchRow.addView(chatFetch,cell);
+      fetchRow.addView(imageFetch,cell);
+      fetchRow.addView(videoFetch,cell);
+      fetchRow.addView(allFetch,cell);
+      panel.addView(fetchRow);
+      TextView fetchHint = tv("一次 /models 请求按名字筛：图像看 image/dall/flux/sd/seedream，视频看 video/sora/veo/kling/wan/hailuo/seedance");
+      fetchHint.setTextSize(10);
+      fetchHint.setGravity(Gravity.START);
+      fetchHint.setPadding(dp(4),0,dp(4),dp(6));
+      panel.addView(fetchHint);
     }
     TextView inlineStatus = null;
     if (mcp) {
@@ -879,26 +896,67 @@ public class MainActivity extends Activity {
     });
   }
 
-  void fetchModels(EditText target,EditText endpoint,EditText token) {
+  /** kind: chat / image / video / all，按名字关键字过滤后再让用户挑。 */
+  void fetchModels(EditText target,EditText endpoint,EditText token,String kind) {
     final String base = endpoint.getText().toString().trim();
     if (!ServiceClient.https(base)) { endpoint.setError("请输入有效的 HTTPS 地址"); return; }
     final String key = token.getText().toString().trim();
-    message("正在获取模型列表");
+    message("正在拉取模型列表");
     request(() -> ServiceClient.models(base,key), ids -> {
       if (ids.length() == 0) { message("服务没有返回任何模型"); return; }
-      final String[] names = new String[ids.length()];
-      for (int i=0;i<names.length;i++) names[i] = ids.optString(i);
-      new AlertDialog.Builder(this).setTitle("选择模型 · 共 " + names.length + " 个")
-          .setItems(names,(d,w) -> target.setText(names[w]))
-          .setNegativeButton("取消",null).show();
+      java.util.ArrayList<String> filtered = new java.util.ArrayList<>();
+      for (int i = 0; i < ids.length(); i++) {
+        String name = ids.optString(i, "");
+        if (name.isEmpty()) continue;
+        if (matchesKind(name, kind)) filtered.add(name);
+      }
+      if (filtered.isEmpty()) {
+        message("没有匹配的模型，先点「全部」看清单");
+        filtered.clear();
+        for (int i = 0; i < ids.length(); i++) filtered.add(ids.optString(i, ""));
+      }
+      final String[] names = filtered.toArray(new String[0]);
+      new AlertDialog.Builder(this).setTitle(("all".equals(kind) ? "全部模型" : "可选模型") + " · 共 " + names.length + " 个")
+          .setItems(names, (d, w) -> {
+            if (target != null) target.setText(names[w]);
+            else clipboardPut(names[w]);
+          })
+          .setNegativeButton("取消", null).show();
     }, error -> message("获取模型失败：" + error));
+  }
+
+  private static boolean matchesKind(String name, String kind) {
+    if ("all".equals(kind)) return true;
+    String n = name.toLowerCase();
+    if ("image".equals(kind)) {
+      String[] keys = {"image", "dall-e", "flux", "stable-diffusion", "sd3", "sdxl", "seedream", "kolors",
+          "midjourney", "mj", "ideogram", "recraft", "imagen", "gpt-4o-image", "qwen-image"};
+      for (String k : keys) if (n.contains(k)) return true;
+      return false;
+    }
+    if ("video".equals(kind)) {
+      String[] keys = {"video", "sora", "veo", "kling", "wan2", "wanx", "hailuo", "minimax", "seedance",
+          "runway", "pika", "luma", "cogvideo", "hunyuan-video", "vidu"};
+      for (String k : keys) if (n.contains(k)) return true;
+      return false;
+    }
+    String[] nonChat = {"image", "dall-e", "flux", "stable-diffusion", "sdxl", "seedream", "video", "sora",
+        "veo", "kling", "hailuo", "seedance", "embedding", "tts", "whisper", "rerank", "moderation"};
+    for (String k : nonChat) if (n.contains(k)) return false;
+    return true;
+  }
+
+  private void clipboardPut(String text) {
+    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("model", text));
+    message("已复制：" + text);
   }
 
   void provider() { serviceSettings(false); }
 
   void imageModel() {
     LinearLayout panel = form();
-    EditText model = field(panel,"图像模型（生图用）",prefs.getString("ai.image.model","gpt-image-1"),false);
+    EditText model = field(panel,"图像模型（生图用）",prefs.getString("ai.image.model",""),false);
     TextView tip = tv("");
     tip.setText("走同一个 AI 服务的 /images/generations 接口，模型名按服务商填，例如 gpt-image-1、dall-e-3、flux-schnell");
     tip.setTextSize(11);

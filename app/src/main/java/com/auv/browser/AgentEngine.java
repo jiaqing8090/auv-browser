@@ -1022,6 +1022,32 @@ final class AgentEngine {
     return "data:image/jpeg;base64," + b64;
   }
 
+  /** 用户没填时，从服务商模型列表里按名字关键字挑一个。 */
+  private String autoPick(String prefKey) {
+    try {
+      String base = app.prefs.getString("ai.url", "");
+      if (base.isEmpty()) return "";
+      String token = "";
+      try { token = SecretStore.get(app.prefs, "ai.token"); } catch (Exception ignored) {}
+      boolean video = "ai.video.model".equals(prefKey);
+      JSONArray ids = ServiceClient.models(base, token);
+      String[] keys = video
+          ? new String[]{"sora", "veo", "kling", "seedance", "hailuo", "cogvideo", "hunyuan-video", "video"}
+          : new String[]{"gpt-image", "dall-e", "flux", "seedream", "imagen", "stable-diffusion", "kolors", "image"};
+      for (String key : keys) {
+        for (int i = 0; i < ids.length(); i++) {
+          String name = ids.optString(i, "");
+          if (name.toLowerCase().contains(key)) {
+            app.prefs.edit().putString(prefKey, name).apply();
+            sink.line("info", "自动选中" + (video ? "视频" : "图像") + "模型：" + name);
+            return name;
+          }
+        }
+      }
+    } catch (Exception ignored) {}
+    return "";
+  }
+
   private File shotsDir() {
     File base = app.getExternalFilesDir(null);
     if (base == null) base = app.getFilesDir();
@@ -1033,7 +1059,8 @@ final class AgentEngine {
   private String imageGenerate(String prompt, String size) throws Exception {
     String base = app.prefs.getString("ai.url", "");
     String model = app.prefs.getString("ai.image.model", "");
-    if (model.isEmpty()) model = "gpt-image-1";
+    if (model.isEmpty()) model = autoPick("ai.image.model");
+    if (model.isEmpty()) throw new Exception("还没设置图像模型：设置 → AI 服务 → 图像 → 选一个");
     String token = "";
     try { token = SecretStore.get(app.prefs, "ai.token"); } catch (Exception ignored) {}
     sink.line("info", "生成图片中：" + clip(prompt, 60));
@@ -1062,7 +1089,8 @@ final class AgentEngine {
   private String videoGenerate(String prompt, String size, String seconds) throws Exception {
     String base = app.prefs.getString("ai.url", "");
     String model = app.prefs.getString("ai.video.model", "");
-    if (model.isEmpty()) model = "sora-2";
+    if (model.isEmpty()) model = autoPick("ai.video.model");
+    if (model.isEmpty()) throw new Exception("还没设置视频模型：设置 → AI 服务 → 视频 → 选一个");
     String token = "";
     try { token = SecretStore.get(app.prefs, "ai.token"); } catch (Exception ignored) {}
     sink.line("info", "提交视频任务：" + clip(prompt, 60));
