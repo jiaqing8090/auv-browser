@@ -96,6 +96,8 @@ final class Cloud {
       catch (JSONException e) { throw new IOException("服务返回格式不对"); }
       if (code >= 400) throw new IOException(reply.optString("error", "HTTP " + code));
       return reply;
+    } catch (javax.net.ssl.SSLException e) {
+      throw new IOException("证书校验失败，接触到的站点不是云服务");
     } finally {
       connection.disconnect();
     }
