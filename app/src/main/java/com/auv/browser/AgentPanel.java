@@ -289,7 +289,7 @@ final class AgentPanel implements AgentEngine.Sink {
 
   private void addImage(String path) {
     try {
-      final android.graphics.Bitmap bitmap = BitmapFactory.decodeFile(path);
+      final android.graphics.Bitmap bitmap = decode(path);
       if (bitmap == null) return;
       ImageView view = new ImageView(app);
       view.setAdjustViewBounds(true);
@@ -307,6 +307,108 @@ final class AgentPanel implements AgentEngine.Sink {
       rows++;
       scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
     } catch (Exception ignored) {
+    }
+  }
+
+  /** content:// 和普通文件都能解出位图。 */
+  private android.graphics.Bitmap decode(String path) {
+    try {
+      if (path != null && path.startsWith("content://")) {
+        try (java.io.InputStream in = app.getContentResolver().openInputStream(android.net.Uri.parse(path))) {
+          return in == null ? null : BitmapFactory.decodeStream(in);
+        }
+      }
+      return BitmapFactory.decodeFile(path);
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  @Override public void video(String path) {
+    app.runOnUiThread(() -> addVideo(path));
+  }
+
+  /** 视频卡片：缩略图 + 播放按钮，点一下直接用系统播放器打开。 */
+  private void addVideo(String path) {
+    String name = path == null ? "视频" : path.substring(path.lastIndexOf('/') + 1);
+    LinearLayout card = new LinearLayout(app);
+    card.setOrientation(LinearLayout.VERTICAL);
+    card.setBackground(app.rounded(0xffeef4f0, 14));
+    card.setPadding(app.dp(10), app.dp(8), app.dp(10), app.dp(8));
+    LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+    cardParams.setMargins(app.dp(8), app.dp(6), app.dp(8), app.dp(6));
+
+    android.graphics.Bitmap frame = videoFrame(path);
+    if (frame != null) {
+      ImageView preview = new ImageView(app);
+      preview.setAdjustViewBounds(true);
+      preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+      preview.setImageBitmap(frame);
+      preview.setOnClickListener(v -> openMedia(path, "video/mp4"));
+      card.addView(preview, new LinearLayout.LayoutParams(-1, app.dp(180)));
+    }
+
+    TextView title = new TextView(app);
+    title.setText("▶ " + name);
+    title.setTextSize(12);
+    title.setTextColor(0xff1f6b58);
+    title.setPadding(0, app.dp(6), 0, app.dp(6));
+    card.addView(title);
+
+    LinearLayout actions = new LinearLayout(app);
+    actions.setOrientation(LinearLayout.HORIZONTAL);
+    Button play = app.control("播放", "用系统播放器打开", () -> openMedia(path, "video/mp4"));
+    play.setTextColor(0xffffffff);
+    play.setBackground(app.rounded(0xff235e51, 16));
+    Button copy = app.control("复制路径", "复制视频路径", () -> {
+      android.content.ClipboardManager cm =
+          (android.content.ClipboardManager) app.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+      if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("视频", path));
+      app.message("已复制：" + path);
+    });
+    actions.addView(play, new LinearLayout.LayoutParams(0, app.dp(38), 1));
+    LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(0, app.dp(38), 1);
+    copyParams.setMargins(app.dp(8), 0, 0, 0);
+    actions.addView(copy, copyParams);
+    card.addView(actions);
+
+    card.setOnClickListener(v -> openMedia(path, "video/mp4"));
+    log.addView(card, cardParams);
+    rows++;
+    scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+  }
+
+  private android.graphics.Bitmap videoFrame(String path) {
+    android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();
+    try {
+      if (path.startsWith("content://")) retriever.setDataSource(app, android.net.Uri.parse(path));
+      else retriever.setDataSource(path);
+      return retriever.getFrameAtTime(0);
+    } catch (Exception e) {
+      return null;
+    } finally {
+      try { retriever.release(); } catch (Exception ignored) { }
+    }
+  }
+
+  /** 播放 / 预览：content:// 直接给系统，file:// 走 FileProvider 授权。 */
+  private void openMedia(String path, String mime) {
+    try {
+      android.net.Uri uri;
+      if (path.startsWith("content://")) {
+        uri = android.net.Uri.parse(path);
+      } else {
+        java.io.File file = new java.io.File(path);
+        if (!file.exists()) { app.message("文件已不在了：" + path); return; }
+        uri = androidx.core.content.FileProvider.getUriForFile(app, app.getPackageName() + ".downloads", file);
+      }
+      android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW);
+      intent.setDataAndType(uri, mime);
+      intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+          | android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+      app.startActivity(intent);
+    } catch (Exception e) {
+      app.message("没有能打开它的应用：" + e.getMessage());
     }
   }
 

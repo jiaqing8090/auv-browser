@@ -35,8 +35,17 @@ public class MainActivity extends Activity {
     prefs = getSharedPreferences("settings", MODE_PRIVATE);
     blocking = prefs.getBoolean("blocking",true);
     build();
+    askLegacyStorage();
     checkMcp(false);
     checkUpdate(false);
+  }
+
+  /** Android 9 及以下写相册要运行时权限；10 以后走 MediaStore 不需要。 */
+  private void askLegacyStorage() {
+    if (Build.VERSION.SDK_INT < 23 || Build.VERSION.SDK_INT >= 29) return;
+    if (checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+    requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 4211);
   }
 
   int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }

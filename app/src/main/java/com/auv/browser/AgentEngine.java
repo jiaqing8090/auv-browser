@@ -34,6 +34,7 @@ final class AgentEngine {
     void line(String kind, String text);
     default void step(String text) {}
     void image(String path);
+    default void video(String path) { image(path); }
     void finished();
     void failed(String message);
     void toast(String message);
@@ -1119,8 +1120,14 @@ final class AgentEngine {
       byte[] bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
       try (OutputStream out = new FileOutputStream(file)) { out.write(bytes); }
     }
+    String imageName = "auv-" + stamp() + ".png";
+    String imageUri = Gallery.publish(app, file, imageName, false);
+    if (imageUri != null) {
+      sink.image(imageUri);
+      return "图片已生成，存到相册 " + Gallery.IMAGE_FOLDER + "/" + imageName;
+    }
     sink.image(file.getAbsolutePath());
-    return "图片已生成并显示：" + file.getAbsolutePath();
+    return "图片已生成（应用私有目录，相册没写进去）：" + file.getAbsolutePath();
   }
 
   private String videoGenerate(String prompt, String size, String seconds) throws Exception {
@@ -1151,8 +1158,7 @@ final class AgentEngine {
     if (!early.isEmpty()) {
       File ready = new File(shotsDir(), "vid-" + System.currentTimeMillis() + ".mp4");
       MediaClient.download(early, token, ready);
-      sink.image(ready.getAbsolutePath());
-      return "视频已生成：" + ready.getAbsolutePath();
+      return publishVideo(ready);
     }
     if (taskId.isEmpty()) throw new Exception("视频接口没返回任务号，也没给成品地址");
     sink.step("视频生成中 · 任务 " + taskId);
@@ -1181,14 +1187,29 @@ final class AgentEngine {
           byte[] bytes = MediaClient.fetchContent(base, token, taskId, state.optString("_route", ""));
           try (OutputStream out = new FileOutputStream(file)) { out.write(bytes); }
         }
-        sink.image(file.getAbsolutePath());
-        return "视频已生成：" + file.getAbsolutePath();
+        return publishVideo(file);
       }
       if ("failed".equals(status)) return "视频任务失败：" + state.optString("raw_status", "未知状态");
       tick++;
       sink.step("视频生成中 · 已等 " + (tick * 6) + " 秒");
     }
     return "视频任务超时（8 分钟），任务号 " + taskId + "，稍后可在服务商后台查结果";
+  }
+
+  /** 落进相册 Movies/auv，面板里给可点的播放按钮。 */
+  private String publishVideo(File file) {
+    String name = "auv-" + stamp() + ".mp4";
+    String uri = Gallery.publish(app, file, name, true);
+    if (uri != null) {
+      sink.video(uri);
+      return "视频已生成，存到相册 " + Gallery.VIDEO_FOLDER + "/" + name;
+    }
+    sink.video(file.getAbsolutePath());
+    return "视频已生成（应用私有目录）：" + file.getAbsolutePath();
+  }
+
+  private static String stamp() {
+    return new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(new java.util.Date());
   }
 
   private void downloadTo(String url, File file) throws Exception {
