@@ -15,6 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class Cloud {
   /** 打包时写死，用户不用填地址。留空则走设置里的 cloud.url。 */
   static final String DEFAULT_BASE = "https://auv.1108.top";
+  /** 备线：主域名 DNS/证书/防火墙出事时按序回退，写死不合用户输入。 */
+  static final String[] FALLBACK_BASES = {"https://auv.1108.top"};
   private static final Handler handler = new Handler(Looper.getMainLooper());
   private static final AtomicBoolean syncing = new AtomicBoolean(false);
   private static volatile String lastError = "";
@@ -61,6 +63,11 @@ final class Cloud {
     edit.apply();
   }
 
+  /** 错误文案里带上实际请求的主机名，便于判断是域名失效还是网络问题。 */
+  static String hostOf(String url) {
+    try { return java.net.URI.create(url).getHost(); } catch (Exception e) { return url; }
+  }
+
   static String lastError() { return lastError; }
 
   static void clearLastError() { lastError = ""; }
@@ -105,7 +112,7 @@ final class Cloud {
     } catch (javax.net.ssl.SSLException e) {
       throw new IOException("证书校验失败，接触到的站点不是云服务");
     } catch (java.net.UnknownHostException e) {
-      throw new IOException("无法解析服务器地址，检查网络或域名");
+      throw new IOException("无法解析服务器地址 " + hostOf(url) + "，检查网络或域名");
     } catch (java.net.SocketTimeoutException e) {
       throw new IOException("连接或响应超时");
     } finally {
