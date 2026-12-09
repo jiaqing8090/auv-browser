@@ -1,0 +1,38 @@
+# Changelog
+
+## 0.7.2
+- 设置里去掉重复的「图像模型」入口：AI 服务商面板已含图像模型、视频模型、图像路径、视频路径四项，那个独立入口只能改一个字段，还容易让人以为配完就能生图
+- 图像模型关键字扩容：新增 nano-banana、banana、cogview、hidream、t2i、text2image、playground、janus、pixart、lumina、gpt-image、sd- 等，22 个常见图像模型名全部认得（已验证），对话模型不误判
+- 关键字表合成一份：菜单筛选、自动选模型、失败时的候选提示共用 MainActivity.matchesKind，不再各处维护两份走岔
+- 点「图像」筛不出模型时不再只弹一句 toast，直接列出全部模型让用户自己挑，标题写明总数
+
+## 0.7.1
+- 生图重写为「形状列表 + 单次调用」：OpenAI 标准 /images/generations 排最前，依次是 b64_json、极简、url、aspect_ratio、generation_config、/image/generations、/images/generate、对话式 /chat/completions，逐个试，谁通用谁
+- 每个形状都自动补 /v1 前缀回退：base 带不带 /v1 都能命中，换任何中转都不用手改路径
+- 生图失败时把每条路径的真实报错（HTTP 码 + 服务端原话）逐条列出，不再只显示「接口不可用」
+- 视频提交同样加了 /v1 路径回退
+- 视频保存提示更明确：相册 Movies/auv，点卡片直接播放
+
+## 0.7.0
+- 生成结果直接落进系统相册：视频 Movies/auv、图片 Pictures/auv，相册和文件管理器都能看到
+- AI 面板里视频变成卡片：自动取首帧做缩略图，带「播放」按钮，点了直接系统播放器打开
+- 图片预览支持 content:// 地址
+- Android 9 及以下自动申请存储权限
+
+## 0.6.9
+- 图像模型位误填视频模型（grok-imagine-video 之类）时自动换成真正的图像模型
+- 生图失败时把服务商支持的图像模型名列出来，直接照着填
+- 生图再加三种极简请求体（只发 model+prompt / response_format=url / aspect_ratio），应付「Invalid request parameter」
+
+## 0.6.8
+- 生图 / 生视频改成协议自适应：/images/generations、/chat/completions(modalities)、/image/generations、/images/generate、/videos、/video/generations、/videos/generations、/video/create 逐个试探，成功的路径自动记住，换中转不用改代码
+- 视频任务完成但没有直链时，自动去 /videos/{id}/content 之类端点取文件（修掉「任务完成却没成片」）
+- 模型名按种类互斥：grok-imagine-video 不会再被当成图像模型
+- 设置里可以手填图像/视频接口路径覆盖自动试探
+
+## 0.1.0
+- Initial auv Android browser shell
+- WebView browsing and navigation
+- Host-based advertisement blocking
+- GitHub release update check
+- AI/MCP entry point reserved
