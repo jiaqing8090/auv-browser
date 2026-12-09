@@ -129,6 +129,7 @@ final class AccountPage {
       dialog.getButton(Dialog.BUTTON_POSITIVE).setEnabled(true);
       dialog.getButton(Dialog.BUTTON_NEUTRAL).setEnabled(true);
       app.message((register ? "注册失败：" : "登录失败：") + error);
+      Cloud.clearLastError();
     });
   }
 

@@ -63,16 +63,22 @@ final class Cloud {
 
   static String lastError() { return lastError; }
 
+  static void clearLastError() { lastError = ""; }
+
   // ---------------- 网络
 
+  /** 返回 JSON，失败抛 IOException；错误文案已把服务端原话透传。 */
   private static JSONObject request(Context c, String path, String token, JSONObject body, int timeout) throws Exception {
     String url = base(c) + path;
     if (base(c).isEmpty()) throw new IOException("还没设置云服务地址");
-    HttpURLConnection connection = (HttpURLConnection) URI.create(url).toURL().openConnection();
+    HttpURLConnection connection = null;
     try {
+      connection = (HttpURLConnection) URI.create(url).toURL().openConnection();
       connection.setConnectTimeout(12000);
       connection.setReadTimeout(timeout);
       connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+      connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("User-Agent", "auv-android/" + android.os.Build.VERSION.SDK_INT);
       if (!token.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + token);
       if (body != null) {
         connection.setRequestMethod("POST");
@@ -93,13 +99,17 @@ final class Cloud {
       if (raw.length() > 4_000_000) throw new IOException("服务响应过大");
       JSONObject reply;
       try { reply = new JSONObject(raw.length() == 0 ? "{}" : raw.toString()); }
-      catch (JSONException e) { throw new IOException("服务返回格式不对"); }
+      catch (JSONException e) { throw new IOException("服务返回的不是 JSON（HTTP " + code + "），可能命中了防火墙或错误页"); }
       if (code >= 400) throw new IOException(reply.optString("error", "HTTP " + code));
       return reply;
     } catch (javax.net.ssl.SSLException e) {
       throw new IOException("证书校验失败，接触到的站点不是云服务");
+    } catch (java.net.UnknownHostException e) {
+      throw new IOException("无法解析服务器地址，检查网络或域名");
+    } catch (java.net.SocketTimeoutException e) {
+      throw new IOException("连接或响应超时");
     } finally {
-      connection.disconnect();
+      if (connection != null) connection.disconnect();
     }
   }
 
