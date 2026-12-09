@@ -1,0 +1,10 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/scan_root" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#000000">
+ <com.journeyapps.barcodescanner.DecoratedBarcodeView android:id="@+id/barcode_scanner" android:layout_width="match_parent" android:layout_height="match_parent" />
+ <com.auv.browser.ScanOverlayView android:id="@+id/scan_overlay" android:layout_width="match_parent" android:layout_height="match_parent" />
+ <LinearLayout android:id="@+id/scan_topbar" android:layout_width="match_parent" android:layout_height="54dp" android:layout_gravity="top" android:orientation="horizontal" android:gravity="center_vertical" android:background="@drawable/scan_top_gradient">
+  <ImageView android:id="@+id/scan_back" android:layout_width="48dp" android:layout_height="48dp" android:layout_marginStart="4dp" android:padding="12dp" android:src="@drawable/ic_arrow_back" android:scaleType="fitCenter" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="返回" />
+  <TextView android:id="@+id/scan_title" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:text="扫描二维码" android:textColor="#FFFFFF" android:textSize="18sp" android:textStyle="normal" />
+ </LinearLayout>
+ <ImageView android:id="@+id/scan_flash" android:layout_width="48dp" android:layout_height="48dp" android:layout_gravity="bottom|start" android:layout_marginStart="50dp" android:layout_marginBottom="32dp" android:padding="12dp" android:src="@drawable/ic_flash_on" android:scaleType="fitCenter" android:background="@drawable/scan_round_button" android:contentDescription="手电筒" />
+ <ImageView android:id="@+id/scan_gallery" android:layout_width="48dp" android:layout_height="48dp" android:layout_gravity="bottom|end" android:layout_marginEnd="50dp" android:layout_marginBottom="32dp" android:padding="12dp" android:src="@drawable/ic_scan_gallery" android:scaleType="fitCenter" android:background="@drawable/scan_round_button" android:contentDescription="从相册选择" />
+</FrameLayout>
