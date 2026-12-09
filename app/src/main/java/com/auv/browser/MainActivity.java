@@ -1,6 +1,6 @@
 package com.auv.browser;
 
-import android.app.*;import android.os.*;import android.content.*;import android.graphics.Color;import android.net.Uri;import android.view.*;import android.webkit.*;import android.widget.*;import android.text.InputType;import com.google.android.material.floatingactionbutton.FloatingActionButton;import java.io.*;import java.util.*;import org.json.*;
+import android.app.*;import android.os.*;import android.content.*;import android.app.DownloadManager;import android.graphics.Color;import android.net.Uri;import android.view.*;import android.webkit.*;import android.widget.*;import android.text.InputType;import com.google.android.material.floatingactionbutton.FloatingActionButton;import java.io.*;import java.util.*;import org.json.*;
 
 public class MainActivity extends Activity {
   FrameLayout root; WebView web; EditText address; TextView status; BrowserDb db; AdBlocker adBlocker; LinearLayout aiPanel; SharedPreferences prefs; AgentPanel agentPanel;
@@ -614,15 +614,38 @@ public class MainActivity extends Activity {
     dialog.show();
   }
 
+  /** 下载目录：优先系统公共 Downloads，其次应用私有目录，都不通就交给系统文件管理器。 */
+  /** 直接跳到系统文件管理器的下载目录；没有专用入口就退化成 ACTION_GET_CONTENT 让用户选。 */
+  void openSystemDownloadFolder() {
+    try {
+      startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      return;
+    } catch (Exception ignored) {}
+    try {
+      android.net.Uri uri = android.net.Uri.parse("content://com.android.externalstorage.documents/root/primary");
+      startActivity(new Intent(Intent.ACTION_VIEW).setData(uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      return;
+    } catch (Exception ignored) {}
+    try {
+      startActivity(Intent.createChooser(new Intent(Intent.ACTION_GET_CONTENT).setType("*/*"), "选择文件管理器"));
+      return;
+    } catch (Exception ignored) {}
+    message("本机没有可用的文件管理器");
+  }
+
   void openDownloadFolder() {
-    File directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-    if (directory == null) {
-      message("下载目录暂不可用");
+    File directory = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath());
+    if (!directory.isDirectory() || !directory.canRead()) {
+      directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+    }
+    if (directory == null || !directory.isDirectory()) {
+      openSystemDownloadFolder();
       return;
     }
     File[] files = directory.listFiles(File::isFile);
     if (files == null) {
-      message("无法读取下载目录");
+      openSystemDownloadFolder();
       return;
     }
     Arrays.sort(files, (left,right) -> left.getName().compareToIgnoreCase(right.getName()));
@@ -630,7 +653,8 @@ public class MainActivity extends Activity {
     for (int i = 0; i < files.length; i++) names[i] = files[i].getName();
     AlertDialog.Builder folder = new AlertDialog.Builder(this).setTitle("下载目录")
         .setNegativeButton("关闭",null);
-    if (names.length == 0) folder.setMessage("文件夹为空");
+    folder.setNeutralButton("用文件管理器打开",(d,w) -> openSystemDownloadFolder());
+    if (names.length == 0) folder.setMessage("文件夹为空\n" + directory.getAbsolutePath());
     else folder.setItems(names,(d,w) -> {
       File file = files[w];
       if (!file.isFile()) { message("文件已移除"); return; }
