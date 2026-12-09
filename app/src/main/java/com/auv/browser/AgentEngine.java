@@ -1051,6 +1051,33 @@ final class AgentEngine {
     return "";
   }
 
+  /** 把服务商真实支持的图像模型列出来，失败时直接告诉用户该填哪个。 */
+  private String imageCandidates() {
+    try {
+      String base = app.prefs.getString("ai.url", "");
+      if (base.isEmpty()) return "";
+      String token = "";
+      try { token = SecretStore.get(app.prefs, "ai.token"); } catch (Exception ignored) {}
+      JSONArray ids = ServiceClient.models(base, token);
+      StringBuilder out = new StringBuilder();
+      int count = 0;
+      for (int i = 0; i < ids.length() && count < 8; i++) {
+        String name = ids.optString(i, "");
+        String low = name.toLowerCase();
+        if (low.contains("video")) continue;
+        if (!(low.contains("image") || low.contains("imagine") || low.contains("dall")
+            || low.contains("flux") || low.contains("seedream") || low.contains("imagen")
+            || low.contains("kolors") || low.contains("sdxl") || low.contains("stable-diffusion"))) continue;
+        if (out.length() > 0) out.append("、");
+        out.append(name);
+        count++;
+      }
+      return out.toString();
+    } catch (Exception e) {
+      return "";
+    }
+  }
+
   private File shotsDir() {
     File base = app.getExternalFilesDir(null);
     if (base == null) base = app.getFilesDir();
@@ -1062,6 +1089,12 @@ final class AgentEngine {
   private String imageGenerate(String prompt, String size) throws Exception {
     String base = app.prefs.getString("ai.url", "");
     String model = app.prefs.getString("ai.image.model", "");
+    // 视频模型被填进图像位（grok-imagine-video 之类）会让接口直接 400，这里自动换掉
+    if (!model.isEmpty() && model.toLowerCase().contains("video")) {
+      sink.line("warn", "图像模型位填的是视频模型 " + model + "，自动换一个图像模型");
+      String fixed = autoPick("ai.image.model");
+      if (!fixed.isEmpty()) model = fixed;
+    }
     if (model.isEmpty()) model = autoPick("ai.image.model");
     if (model.isEmpty()) throw new Exception("还没设置图像模型：设置 → AI 服务 → 图像 → 选一个");
     String token = "";
@@ -1072,7 +1105,9 @@ final class AgentEngine {
       data = MediaClient.image(base, token, model, prompt, size, app.prefs.getString("ai.image.path", ""));
     } catch (Exception e) {
       String m = e.getMessage();
-      throw new Exception("生图失败：" + (m == null ? "未知原因" : m));
+      String hint = imageCandidates();
+      throw new Exception("生图失败（模型 " + model + "）：" + (m == null ? "未知原因" : m)
+          + (hint.isEmpty() ? "" : "\n可用图像模型：" + hint));
     }
     File file = new File(shotsDir(), "gen-" + System.currentTimeMillis() + ".png");
     String url = data.optString("url", "");
@@ -1091,6 +1126,14 @@ final class AgentEngine {
   private String videoGenerate(String prompt, String size, String seconds) throws Exception {
     String base = app.prefs.getString("ai.url", "");
     String model = app.prefs.getString("ai.video.model", "");
+    String low = model.toLowerCase();
+    boolean looksVideo = low.contains("video") || low.contains("sora") || low.contains("veo")
+        || low.contains("kling") || low.contains("seedance") || low.contains("hailuo");
+    if (!model.isEmpty() && !looksVideo) {
+      sink.line("warn", "视频模型位填的是 " + model + "，不像视频模型，自动换一个");
+      String fixed = autoPick("ai.video.model");
+      if (!fixed.isEmpty()) model = fixed;
+    }
     if (model.isEmpty()) model = autoPick("ai.video.model");
     if (model.isEmpty()) throw new Exception("还没设置视频模型：设置 → AI 服务 → 视频 → 选一个");
     String token = "";

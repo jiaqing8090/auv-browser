@@ -91,6 +91,12 @@ final class MediaClient {
     out.add(new Attempt("/images/generations", obj()
         .put("model", model).put("prompt", prompt).put("num_images", 1)
         .put("aspect_ratio", "1:1"), false));
+    out.add(new Attempt("/images/generations", obj()
+        .put("model", model).put("prompt", prompt).put("response_format", "url"), false));
+    out.add(new Attempt("/images/generations", obj()
+        .put("model", model).put("prompt", prompt).put("aspect_ratio", "1:1"), false));
+    out.add(new Attempt("/images/generations", obj()
+        .put("model", model).put("prompt", prompt), false));
     out.add(new Attempt("/images/generate", obj()
         .put("model", model).put("prompt", prompt), false));
     // 部分中转（含 Gemini 兼容层）只认对话接口的 modalities
