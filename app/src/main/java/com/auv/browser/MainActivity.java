@@ -310,7 +310,7 @@ public class MainActivity extends Activity {
   }
 
   void browserMenu() {
-    String[] options={"刷新网页","书签","历史记录","下载","扫描二维码","资源嗅探","隐身模式","auv AI","设置","开发者工具"};
+    String[] options={"刷新网页","书签","历史记录","下载","扫描二维码","资源嗅探","隐身模式","auv AI","账号","设置","开发者工具"};
     new AlertDialog.Builder(this).setTitle("auv").setItems(options,(d,i) -> {
       switch(i) {
         case 0: web.reload(); break;
@@ -321,8 +321,9 @@ public class MainActivity extends Activity {
         case 5: sniffResources(); break;
         case 6: toggleIncognito(); break;
         case 7: toggleAi(); break;
-        case 8: settings(); break;
-        case 9: developerTools(); break;
+        case 8: new AccountPage(this).show(); break;
+        case 9: settings(); break;
+        case 10: developerTools(); break;
       }
     }).setNegativeButton("关闭",null).show();
   }
