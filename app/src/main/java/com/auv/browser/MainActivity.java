@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
     askLegacyStorage();
     checkMcp(false);
     checkUpdate(false);
+    Cloud.syncNow(this);
   }
 
   /** Android 9 及以下写相册要运行时权限；10 以后走 MediaStore 不需要。 */
@@ -356,7 +357,7 @@ public class MainActivity extends Activity {
     AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("赞助我们").setView(panel)
         .setNegativeButton("关闭", null);
     if (!link.isEmpty()) dialog.setPositiveButton("打开赞助链接",(d,w) -> {
-      try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(link))); }
+      try { openExternalLink(link); }
       catch (Exception e) { message("无法打开赞助链接"); }
     });
     dialog.show();
@@ -614,6 +615,28 @@ public class MainActivity extends Activity {
     startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,link),"分享网页"));
   }
 
+  void openExternalLink(String link) {
+    Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(link));
+    startActivity(Intent.createChooser(view, "选择打开应用"));
+  }
+
+  void openWithChooser(Uri uri, String mime, String title) {
+    Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    android.content.pm.PackageManager pm = getPackageManager();
+    ArrayList<Intent> targets = new ArrayList<>();
+    for (android.content.pm.ResolveInfo info : pm.queryIntentActivities(view, 0)) {
+      if (info.activityInfo == null) continue;
+      Intent target = new Intent(view).setPackage(info.activityInfo.packageName)
+          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      targets.add(target);
+    }
+    if (targets.isEmpty()) throw new ActivityNotFoundException("没有兼容的外部应用");
+    Intent chooser = Intent.createChooser(targets.remove(0), title);
+    if (!targets.isEmpty()) chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, targets.toArray(new Intent[0]));
+    startActivity(chooser);
+  }
+
   volatile boolean blocking = true;
   volatile boolean incognito = false;
   void download(String url,String agent,String disposition,String mime,String updateName) {
@@ -656,7 +679,7 @@ public class MainActivity extends Activity {
       new AlertDialog.Builder(this).setTitle(labels.get(w))
           .setPositiveButton("打开",(x,y) -> {
             if (file == null) { message("文件还没下载完"); return; }
-            try { startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(file,shareMime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)); }
+            try { openWithChooser(file, shareMime, "用其他应用打开"); }
             catch (ActivityNotFoundException e) { message("没有可打开此文件的应用"); }
           })
           .setNeutralButton("分享",(x,y) -> {
@@ -675,24 +698,21 @@ public class MainActivity extends Activity {
     dialog.show();
   }
 
-  /** 下载目录：优先系统公共 Downloads，其次应用私有目录，都不通就交给系统文件管理器。 */
-  /** 直接跳到系统文件管理器的下载目录；没有专用入口就退化成 ACTION_GET_CONTENT 让用户选。 */
+  /** 先把 Download 目录交给能处理目录 URI 的应用，再回退系统目录选择器。 */
   void openSystemDownloadFolder() {
+    Uri downloads = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload");
     try {
-      startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
-          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      openWithChooser(downloads, "vnd.android.document/directory", "用文件管理器打开下载目录");
       return;
     } catch (Exception ignored) {}
     try {
-      android.net.Uri uri = android.net.Uri.parse("content://com.android.externalstorage.documents/root/primary");
-      startActivity(new Intent(Intent.ACTION_VIEW).setData(uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-      return;
-    } catch (Exception ignored) {}
-    try {
-      startActivity(Intent.createChooser(new Intent(Intent.ACTION_GET_CONTENT).setType("*/*"), "选择文件管理器"));
-      return;
-    } catch (Exception ignored) {}
-    message("本机没有可用的文件管理器");
+      Intent tree = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+          .putExtra("android.provider.extra.INITIAL_URI", downloads)
+          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+      startActivity(tree);
+    } catch (Exception e) {
+      message("无法打开下载目录，请从系统文件管理器进入 Download 文件夹");
+    }
   }
 
   void openDownloadFolder() {
@@ -1292,7 +1312,7 @@ public class MainActivity extends Activity {
   }
 
   void onSyncFailed(String error) {
-    prefs.edit().putString("cloud.err", error).apply();
+    message("书签同步未完成。" + error);
   }
 
   void scheduleSync() { Cloud.scheduleSync(this); }

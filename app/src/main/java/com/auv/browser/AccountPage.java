@@ -122,7 +122,9 @@ final class AccountPage {
       return Cloud.sync(app);
     }, count -> {
       dialog.dismiss();
-      app.message((register ? "注册成功，已登录" : "登录成功") + "，书签 " + count + " 条");
+      String result = register ? "注册成功，已登录" : "登录成功";
+      app.message(count >= 0 ? result + "，书签 " + count + " 条"
+          : result + "，书签同步失败。" + Cloud.lastError());
       app.refreshAccountLabel();
       app.afterLogin();
     }, error -> {

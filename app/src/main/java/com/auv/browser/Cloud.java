@@ -9,7 +9,6 @@ import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** 账号与云同步：注册、登录、书签双向合并。 */
 final class Cloud {
@@ -18,7 +17,6 @@ final class Cloud {
   /** 备线：主域名 DNS/证书/防火墙出事时按序回退，写死不合用户输入。 */
   static final String[] FALLBACK_BASES = {"https://auv.1108.top"};
   private static final Handler handler = new Handler(Looper.getMainLooper());
-  private static final AtomicBoolean syncing = new AtomicBoolean(false);
   private static volatile String lastError = "";
 
   interface Callback {
@@ -180,24 +178,60 @@ final class Cloud {
 
   // ---------------- 同步
 
-  /** 上传本地脏数据并合回全量。返回合并后的书签数，-1 表示失败。 */
-  static int sync(MainActivity app) {
-    if (!loggedIn(app)) return -1;
-    if (!syncing.compareAndSet(false, true)) return -1;
+  /** 上传本地改动后拉取云端全量；兼容旧服务的单页响应。 */
+  static synchronized int sync(MainActivity app) {
+    String session = token(app);
+    if (session.isEmpty()) return -1;
     try {
-      JSONArray dirty = app.db.dirtyBookmarks();
-      JSONObject body = new JSONObject().put("bookmarks", dirty).put("since", 0);
-      JSONObject reply = request(app, "/api/sync", token(app), body, 40000);
-      app.db.applyCloud(reply.optJSONArray("bookmarks"));
+      JSONArray pending = app.db.dirtyBookmarks();
+      int offset = 0;
+      boolean pulling = false;
+      int cloudCount = -1;
+      int receivedCount = 0;
+      String cursor = null;
+      boolean more;
+      do {
+        JSONArray batch = new JSONArray();
+        if (!pulling) while (offset < pending.length() && batch.length() < 50) batch.put(pending.get(offset++));
+        JSONObject body = new JSONObject().put("bookmarks", batch);
+        if (!pulling) body.put("sync_only", true);
+        if (cursor != null) body.put("cursor", cursor);
+        JSONObject reply = request(app, "/api/sync", session, body, 40000);
+        if (!session.equals(token(app))) return -1;
+        JSONArray page = reply.getJSONArray("bookmarks");
+        app.db.applyCloud(page);
+        for (int i = 0; i < page.length(); i++) {
+          JSONObject item = page.getJSONObject(i);
+          if (!item.optBoolean("deleted", false) && item.optInt("deleted", 0) != 1) receivedCount++;
+        }
+        if (reply.has("bookmark_count")) cloudCount = reply.optInt("bookmark_count", -1);
+        String next = reply.has("next_cursor") && !reply.isNull("next_cursor")
+            ? reply.optString("next_cursor", "") : "";
+        more = !next.isEmpty();
+        if (more && next.equals(cursor)) throw new IOException("云端返回了重复的同步游标");
+        cursor = more ? next : null;
+        if (!pulling && offset >= pending.length()) {
+          pulling = true;
+          cursor = null;
+          receivedCount = 0;
+          more = true;
+        }
+        if (more && page.length() == 0 && pulling)
+          throw new IOException("云端分页没有返回数据，请重试");
+      } while (offset < pending.length() || !pulling || more);
       app.db.clearSynced();
+      int localCount = app.db.bookmarkCount();
+      if (app.db.dirtyBookmarks().length() != 0) throw new IOException("仍有书签待同步，请重试");
+      if (cloudCount < 0) cloudCount = receivedCount;
+      if (localCount != cloudCount)
+        throw new IOException("本机 " + localCount + " 条，云端 " + cloudCount + " 条，请重试同步");
       lastError = "";
-      return app.db.bookmarkCount();
+      return localCount;
     } catch (Exception e) {
+      if (!session.equals(token(app))) return -1;
       lastError = e.getMessage() == null ? "同步失败" : e.getMessage();
       if (lastError.contains("登录已失效")) clearSession(app);
       return -1;
-    } finally {
-      syncing.set(false);
     }
   }
 
@@ -208,6 +242,7 @@ final class Cloud {
       if (app == null) return;
       app.request(() -> sync(app), count -> {
         if (count >= 0) app.onSynced(count);
+        else if (!lastError.isEmpty()) app.onSyncFailed(lastError);
       }, error -> app.onSyncFailed(error));
     }
   };
@@ -223,7 +258,8 @@ final class Cloud {
 
   /** 登录后立刻同步一次。 */
   static void syncNow(MainActivity app) {
-    scheduleSync(app);
+    if (!loggedIn(app)) return;
+    current = app;
     handler.removeCallbacks(pending);
     handler.post(pending);
   }
