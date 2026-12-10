@@ -191,6 +191,7 @@ final class Cloud {
       String cursor = null;
       boolean more;
       do {
+        boolean wasPulling = pulling;
         JSONArray batch = new JSONArray();
         if (!pulling) while (offset < pending.length() && batch.length() < 50) batch.put(pending.get(offset++));
         JSONObject body = new JSONObject().put("bookmarks", batch);
@@ -216,7 +217,7 @@ final class Cloud {
           receivedCount = 0;
           more = true;
         }
-        if (more && page.length() == 0 && pulling)
+        if (wasPulling && more && page.length() == 0)
           throw new IOException("云端分页没有返回数据，请重试");
       } while (offset < pending.length() || !pulling || more);
       app.db.clearSynced();
