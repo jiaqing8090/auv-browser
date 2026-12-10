@@ -1326,8 +1326,13 @@ public class MainActivity extends Activity {
         fallbackGithubUpdate(manual);
         return;
       }
-      if (versionCode(tag) <= BuildConfig.VERSION_CODE) {
-        if (manual) message("当前已是最新版本（" + BuildConfig.VERSION_NAME + "）");
+      int remoteCode = versionCode(tag);
+      if (remoteCode < 0) {
+        fallbackGithubUpdate(manual);
+        return;
+      }
+      if (remoteCode <= BuildConfig.VERSION_CODE) {
+        fallbackGithubUpdate(manual);
         return;
       }
       String filename = "auv-" + tag.replaceAll("^v", "") + ".apk";
@@ -1373,8 +1378,11 @@ public class MainActivity extends Activity {
   }
 
   static int versionCode(String tag) {
-    if (!tag.matches("v[0-9]{1,4}\\.[0-9]{1,2}\\.[0-9]{1,2}")) return -1;
-    String[] parts=tag.substring(1).split("\\.");
-    return Integer.parseInt(parts[0])*10000+Integer.parseInt(parts[1])*100+Integer.parseInt(parts[2]);
+    if (tag == null) return -1;
+    tag = tag.trim().replaceFirst("(?i)^v", "");
+    if (!tag.matches("[0-9]{1,4}\\.[0-9]{1,2}(\\.[0-9]{1,2})?")) return -1;
+    String[] parts=tag.split("\\.");
+    int patch = parts.length > 2 ? Integer.parseInt(parts[2]) : 0;
+    return Integer.parseInt(parts[0])*10000+Integer.parseInt(parts[1])*100+patch;
   }
 }
