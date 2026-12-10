@@ -149,6 +149,10 @@ public class BrowserDb extends SQLiteOpenHelper {
     } finally { db.endTransaction(); }
   }
 
+  void markAllBookmarksDirty() {
+    getWritableDatabase().execSQL("UPDATE bookmarks SET dirty=1");
+  }
+
   void clearSynced() { getWritableDatabase().execSQL("DELETE FROM bookmarks WHERE deleted=1 AND dirty=0"); }
 
   static final class History {

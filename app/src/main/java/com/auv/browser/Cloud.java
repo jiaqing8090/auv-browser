@@ -183,6 +183,8 @@ final class Cloud {
     String session = token(app);
     if (session.isEmpty()) return -1;
     try {
+      int reconciliation = 0;
+      while (true) {
       JSONArray pending = app.db.dirtyBookmarks();
       int offset = 0;
       boolean pulling = false;
@@ -224,10 +226,17 @@ final class Cloud {
       int localCount = app.db.bookmarkCount();
       if (app.db.dirtyBookmarks().length() != 0) throw new IOException("仍有书签待同步，请重试");
       if (cloudCount < 0) cloudCount = receivedCount;
-      if (localCount != cloudCount)
-        throw new IOException("本机 " + localCount + " 条，云端 " + cloudCount + " 条，请重试同步");
+      if (localCount != cloudCount) {
+        if (reconciliation == 0) {
+          reconciliation++;
+          app.db.markAllBookmarksDirty();
+          continue;
+        }
+        throw new IOException("全量对账后仍不一致：本机 " + localCount + " 条，云端 " + cloudCount + " 条；本机书签已保留");
+      }
       lastError = "";
       return localCount;
+      }
     } catch (Exception e) {
       if (!session.equals(token(app))) return -1;
       lastError = e.getMessage() == null ? "同步失败" : e.getMessage();
