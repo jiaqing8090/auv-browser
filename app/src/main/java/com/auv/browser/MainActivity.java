@@ -1,6 +1,6 @@
 package com.auv.browser;
 
-import android.app.*;import android.os.*;import android.content.*;import android.app.DownloadManager;import android.graphics.Color;import android.net.Uri;import android.view.*;import android.webkit.*;import android.widget.*;import android.text.InputType;import com.google.android.material.floatingactionbutton.FloatingActionButton;import java.io.*;import java.net.*;import java.util.*;import org.json.*;
+import android.app.*;import android.os.*;import android.content.*;import android.app.DownloadManager;import android.graphics.Color;import android.net.Uri;import android.view.*;import android.webkit.*;import android.widget.*;import android.text.InputType;import com.google.android.material.floatingactionbutton.FloatingActionButton;import java.io.*;import java.net.HttpURLConnection;import java.net.URI;import java.util.*;import org.json.*;
 
 public class MainActivity extends Activity {
   FrameLayout root; WebView web; EditText address; TextView status; BrowserDb db; AdBlocker adBlocker; LinearLayout aiPanel; SharedPreferences prefs; AgentPanel agentPanel;
