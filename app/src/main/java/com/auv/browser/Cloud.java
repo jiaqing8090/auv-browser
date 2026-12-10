@@ -152,6 +152,11 @@ final class Cloud {
     return request(c, "/api/version", "", null, 8000);
   }
 
+  /** 关于/赞助与更新共用一份公开元数据，后台保存后 App 实时读取。 */
+  static JSONObject publicInfo(Context c) throws Exception {
+    return request(c, "/api/version", "", null, 10000);
+  }
+
   static JSONObject register(Context c, String username, String password) throws Exception {
     JSONObject body = new JSONObject().put("username", username).put("password", password)
         .put("device", android.os.Build.MODEL == null ? "Android" : android.os.Build.MODEL);

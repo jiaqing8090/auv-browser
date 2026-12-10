@@ -1,6 +1,6 @@
 package com.auv.browser;
 
-import android.app.*;import android.os.*;import android.content.*;import android.app.DownloadManager;import android.graphics.Color;import android.net.Uri;import android.view.*;import android.webkit.*;import android.widget.*;import android.text.InputType;import com.google.android.material.floatingactionbutton.FloatingActionButton;import java.io.*;import java.util.*;import org.json.*;
+import android.app.*;import android.os.*;import android.content.*;import android.app.DownloadManager;import android.graphics.Color;import android.net.Uri;import android.view.*;import android.webkit.*;import android.widget.*;import android.text.InputType;import com.google.android.material.floatingactionbutton.FloatingActionButton;import java.io.*;import java.net.*;import java.util.*;import org.json.*;
 
 public class MainActivity extends Activity {
   FrameLayout root; WebView web; EditText address; TextView status; BrowserDb db; AdBlocker adBlocker; LinearLayout aiPanel; SharedPreferences prefs; AgentPanel agentPanel;
@@ -310,7 +310,7 @@ public class MainActivity extends Activity {
   }
 
   void browserMenu() {
-    String[] options={"刷新网页","书签","历史记录","下载","扫描二维码","资源嗅探","隐身模式","auv AI","设置","开发者工具"};
+    String[] options={"刷新网页","书签","历史记录","下载","扫描二维码","资源嗅探","隐身模式","auv AI","设置","开发者工具","关于我们","赞助我们"};
     new AlertDialog.Builder(this).setTitle("auv").setItems(options,(d,i) -> {
       switch(i) {
         case 0: web.reload(); break;
@@ -323,8 +323,69 @@ public class MainActivity extends Activity {
         case 7: toggleAi(); break;
         case 8: settings(); break;
         case 9: developerTools(); break;
+        case 10: aboutUs(); break;
+        case 11: sponsorUs(); break;
       }
     }).setNegativeButton("关闭",null).show();
+  }
+
+  void aboutUs() {
+    request(() -> Cloud.publicInfo(this), info -> {
+      String text = info.optString("about", "").trim();
+      if (text.isEmpty()) text = "auv 浏览器\n\n简洁、可扩展的 Android 浏览器。";
+      new AlertDialog.Builder(this).setTitle("关于我们")
+          .setMessage(text + "\n\n当前版本 " + BuildConfig.VERSION_NAME)
+          .setPositiveButton("关闭", null).show();
+    }, error -> message("获取关于信息失败：" + error));
+  }
+
+  void sponsorUs() {
+    request(() -> Cloud.publicInfo(this), this::showSponsor, error -> message("获取赞助信息失败：" + error));
+  }
+
+  void showSponsor(JSONObject info) {
+    String qr = publicLink(info.optString("sponsor_qr_url", ""));
+    String link = publicLink(info.optString("sponsor_url", ""));
+    LinearLayout panel = form();
+    TextView tip = tv("感谢你支持 auv 的持续开发");
+    tip.setTextSize(16); tip.setGravity(Gravity.CENTER); tip.setPadding(0,dp(8),0,dp(12));
+    panel.addView(tip);
+    ImageView image = new ImageView(this);
+    image.setAdjustViewBounds(true); image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+    panel.addView(image,new LinearLayout.LayoutParams(-1,dp(300)));
+    AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("赞助我们").setView(panel)
+        .setNegativeButton("关闭", null);
+    if (!link.isEmpty()) dialog.setPositiveButton("打开赞助链接",(d,w) -> {
+      try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(link))); }
+      catch (Exception e) { message("无法打开赞助链接"); }
+    });
+    dialog.show();
+    if (qr.isEmpty()) {
+      image.setVisibility(View.GONE); tip.setText("后台还没有设置赞助二维码");
+      return;
+    }
+    request(() -> downloadImage(qr), bitmap -> {
+      if (bitmap == null) { image.setVisibility(View.GONE); tip.setText("赞助二维码加载失败"); }
+      else image.setImageBitmap(bitmap);
+    }, error -> { image.setVisibility(View.GONE); tip.setText("赞助二维码加载失败：" + error); });
+  }
+
+  String publicLink(String value) {
+    String url = value == null ? "" : value.trim();
+    if (url.startsWith("/") && !url.startsWith("//")) return Cloud.base(this) + url;
+    return url.startsWith("https://") || url.startsWith("http://") ? url : "";
+  }
+
+  android.graphics.Bitmap downloadImage(String url) throws Exception {
+    HttpURLConnection c = (HttpURLConnection)URI.create(url).toURL().openConnection();
+    c.setConnectTimeout(10000); c.setReadTimeout(15000); c.setInstanceFollowRedirects(true);
+    c.setRequestProperty("User-Agent","auv-android/" + android.os.Build.VERSION.SDK_INT);
+    try {
+      if (c.getResponseCode() >= 400) throw new IOException("HTTP " + c.getResponseCode());
+      int size = c.getContentLength();
+      if (size > 5 * 1024 * 1024) throw new IOException("二维码图片过大");
+      try (InputStream in = c.getInputStream()) { return android.graphics.BitmapFactory.decodeStream(in); }
+    } finally { c.disconnect(); }
   }
 
   void load() { loadFrom(address); }
