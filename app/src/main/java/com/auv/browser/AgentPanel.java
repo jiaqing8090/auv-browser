@@ -1,8 +1,10 @@
 package com.auv.browser;
 
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.net.Uri;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -24,6 +26,8 @@ final class AgentPanel implements AgentEngine.Sink {
   private final ScrollView scroll;
   private final EditText input;
   private final Button send;
+  private final Button attach;
+  private final TextView attachmentStatus;
   private final CheckBox webToggle;
   private final CheckBox mcpToggle;
   private final CheckBox visionToggle;
@@ -162,6 +166,13 @@ final class AgentPanel implements AgentEngine.Sink {
     LinearLayout bottom = new LinearLayout(app);
     bottom.setGravity(Gravity.BOTTOM);
     bottom.setPadding(app.dp(10), app.dp(4), app.dp(10), app.dp(8));
+    LinearLayout composer = new LinearLayout(app);
+    composer.setOrientation(LinearLayout.VERTICAL);
+    attachmentStatus = new TextView(app);
+    attachmentStatus.setTextSize(11);
+    attachmentStatus.setTextColor(0xff526660);
+    attachmentStatus.setVisibility(View.GONE);
+    composer.addView(attachmentStatus,new LinearLayout.LayoutParams(-1,-2));
     input = new EditText(app);
     input.setHint("让 auv 去做：写文章排版、签到、生图…");
     input.setTextSize(14);
@@ -173,13 +184,25 @@ final class AgentPanel implements AgentEngine.Sink {
     input.setMaxLines(4);
     input.setBackground(app.rounded(0xffedf3ef, 18));
     input.setPadding(app.dp(14), app.dp(8), app.dp(14), app.dp(8));
-    bottom.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+    LinearLayout inputRow = new LinearLayout(app);
+    inputRow.setGravity(Gravity.BOTTOM);
+    inputRow.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+    attach = app.control("＋", "附加沙盒输入文件", () -> {
+      if (!Cloud.loggedIn(app)) { app.message("请先登录 auv 账号"); return; }
+      if (!app.prefs.getBoolean("sandbox.enabled",true)) { app.message("请先在设置里的沙盒连接启用沙盒"); return; }
+      app.pickSandboxFile();
+    });
+    LinearLayout.LayoutParams attachParams = new LinearLayout.LayoutParams(app.dp(44),app.dp(44));
+    attachParams.setMargins(app.dp(6),0,0,0);
+    inputRow.addView(attach,attachParams);
     send = app.control("发送", "发送指令", this::submit);
     send.setTextColor(0xffffffff);
     send.setBackground(app.rounded(0xff235e51, 20));
     LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(app.dp(64), app.dp(44));
     sendParams.setMargins(app.dp(8), 0, 0, 0);
-    bottom.addView(send, sendParams);
+    inputRow.addView(send, sendParams);
+    composer.addView(inputRow,new LinearLayout.LayoutParams(-1,-2));
+    bottom.addView(composer,new LinearLayout.LayoutParams(0,-2,1));
     column.addView(bottom);
 
     addRow("直接说事：打开某站、找到签到按钮点掉、把这篇稿子排成小标题加粗列表、生成一张图。我会先看页面再动手，动完回读确认。", 0xff526660, 12, 10);
@@ -240,6 +263,9 @@ final class AgentPanel implements AgentEngine.Sink {
   private void clear() {
     engine.stop();
     engine.reset();
+    engine.clearSandboxFiles();
+    engine.clearSandboxArtifacts();
+    attachmentStatus.setVisibility(View.GONE);
     log.removeAllViews();
     rows = 0;
     running = false;
@@ -263,12 +289,58 @@ final class AgentPanel implements AgentEngine.Sink {
     }
     input.setText("");
     addRow("你：" + text, 0xff182a27, 14, 10);
+    if (engine.hasSandboxFiles()) addRow("本轮可供沙盒使用 " + engine.sandboxFileCount() + " 个附件（只有沙盒执行时才上传）",0xff526660,11,18);
     running = true;
     send.setText("停止");
     engine.webEnabled = webToggle.isChecked();
     engine.mcpEnabled = mcpToggle.isChecked();
     engine.visionEnabled = visionToggle.isChecked();
     engine.submit(text);
+  }
+
+  void addSandboxFile(Uri uri) {
+    try {
+      String name = "input";
+      android.database.Cursor c = app.getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null);
+      if(c!=null) try { if(c.moveToFirst()) { String n=c.getString(0); if(n!=null&&!n.isEmpty()) name=n; } } finally { c.close(); }
+      java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+      try (java.io.InputStream in=app.getContentResolver().openInputStream(uri)) {
+        if(in==null) throw new java.io.IOException("无法读取文件");
+        byte[] buf=new byte[8192]; int n;
+        while((n=in.read(buf))>=0) { if(out.size()+n>512*1024) throw new java.io.IOException("文件超过 512 KB"); out.write(buf,0,n); }
+      }
+      engine.addSandboxFile(name,out.toByteArray());
+      attachmentStatus.setText("沙盒附件："+engine.sandboxFileCount()+" 个 · 点＋继续添加 · 点此清除");
+      attachmentStatus.setVisibility(View.VISIBLE);
+      attachmentStatus.setOnClickListener(v->{engine.clearSandboxFiles();attachmentStatus.setVisibility(View.GONE);});
+    } catch(Exception e) { app.message("添加沙盒附件失败："+e.getMessage()); }
+  }
+
+  private void addArtifact(String name,String path,int size) {
+    LinearLayout card=new LinearLayout(app);
+    card.setGravity(Gravity.CENTER_VERTICAL);
+    card.setPadding(app.dp(10),app.dp(8),app.dp(8),app.dp(8));
+    card.setBackground(app.rounded(0xffeef4f0,10));
+    LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
+    params.setMargins(app.dp(8),app.dp(5),app.dp(8),app.dp(5));
+    TextView label=new TextView(app);
+    label.setText("文件 · "+name+" · "+Math.max(1,size/1024)+" KB");
+    label.setTextSize(12);label.setTextColor(0xff182a27);
+    card.addView(label,new LinearLayout.LayoutParams(0,-2,1));
+    Button save=app.control("保存","保存沙盒产物",()->saveArtifact(name,path));
+    card.addView(save,new LinearLayout.LayoutParams(app.dp(64),app.dp(38)));
+    log.addView(card,params);rows++;
+    scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
+  }
+
+  private void saveArtifact(String name,String path) {
+    try {
+      Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+      intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/octet-stream");
+      intent.putExtra(Intent.EXTRA_TITLE,name);
+      app.pendingSandboxArtifact=path;
+      app.startActivityForResult(intent,MainActivity.PICK_SANDBOX_SAVE);
+    } catch(Exception e) { app.message("无法保存产物："+e.getMessage()); }
   }
 
   private void addRow(String text, int color, float size, int padLeft) {
@@ -429,6 +501,10 @@ final class AgentPanel implements AgentEngine.Sink {
 
   @Override public void image(String path) {
     app.runOnUiThread(() -> addImage(path));
+  }
+
+  @Override public void artifact(String name,String path,int size) {
+    app.runOnUiThread(() -> addArtifact(name,path,size));
   }
 
   @Override public void finished() {

@@ -7,6 +7,9 @@ public class MainActivity extends Activity {
   FrameLayout pages;
   final ArrayList<WebView> openTabs = new ArrayList<>();
   static final int PICK_FILE = 31;
+  static final int PICK_SANDBOX_FILE = 32;
+  static final int PICK_SANDBOX_SAVE = 33;
+  String pendingSandboxArtifact;
   ValueCallback<Uri[]> fileChooser;
   View fullscreen;
   private static final String HOME = "about:blank";
@@ -560,6 +563,22 @@ public class MainActivity extends Activity {
     super.onActivityResult(request,result,data);
     if(request==42 && result==RESULT_OK && data!=null){String scanned=data.getStringExtra("scan_result");if(scanned!=null){String target=scanned.trim();if(target.matches("(?i)^https?://.*"))web.loadUrl(target);else if(target.matches("(?i)^[a-z][a-z0-9+.-]*:.*"))message(target);else web.loadUrl(SEARCH+Uri.encode(target));}return;}
     if(request==PICK_FILE && fileChooser!=null){fileChooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));fileChooser=null;return;}
+    if(request==PICK_SANDBOX_FILE && result==RESULT_OK && data!=null && data.getData()!=null && agentPanel!=null) agentPanel.addSandboxFile(data.getData());
+    if(request==PICK_SANDBOX_SAVE && result==RESULT_OK && data!=null && data.getData()!=null && pendingSandboxArtifact!=null) {
+      String source=pendingSandboxArtifact; pendingSandboxArtifact=null;
+      try (InputStream in=new FileInputStream(source); OutputStream out=getContentResolver().openOutputStream(data.getData())) {
+        if(out==null) throw new IOException("无法写入目标文件");
+        byte[] buf=new byte[8192];int n;while((n=in.read(buf))>=0)out.write(buf,0,n);
+        message("产物已保存");
+      } catch(Exception e) { message("保存失败："+e.getMessage()); }
+    }
+  }
+  void pickSandboxFile() {
+    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+    intent.setType("*/*");
+    intent.addCategory(Intent.CATEGORY_OPENABLE);
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    startActivityForResult(intent,PICK_SANDBOX_FILE);
   }
   void sniffResources() {
     ArrayList<String> items; synchronized(sniffedResources){items=new ArrayList<>(sniffedResources);}
@@ -793,31 +812,32 @@ public class MainActivity extends Activity {
   }
 
   void settings() {
-    String[] names = {"AI 服务商","MCP 服务器","历史记录","下载","页面内查找","分享网页",
+    String[] names = {"AI 服务商","MCP 服务器","沙盒连接","历史记录","下载","页面内查找","分享网页",
         "电脑模式 · " + (prefs.getBoolean("desktop",false) ? "开启" : "关闭"),"开发者工具","广告拦截 · " + (blocking ? "开启" : "关闭"),"检查更新 · " + BuildConfig.VERSION_NAME, "AI 悬浮入口 · " + (aiButton.getVisibility()==View.VISIBLE ? "显示" : "隐藏"), accountLabel()};
     new AlertDialog.Builder(this).setTitle("auv 设置").setItems(names,(d,w) -> {
       switch (w) {
         case 0: provider(); break;
         case 1: mcpServers(); break;
-        case 2: history(); break;
-        case 3: downloads(); break;
-        case 4:
+        case 2: sandboxSettings(); break;
+        case 3: history(); break;
+        case 4: downloads(); break;
+        case 5:
           EditText query = new EditText(this);
           new AlertDialog.Builder(this).setTitle("页面内查找").setView(query)
               .setPositiveButton("查找",(x,y) -> { web.findAllAsync(query.getText().toString()); findControls(); })
               .setNegativeButton("取消",null).show();
           break;
-        case 5: if (web.getUrl()!=null) share(web.getUrl()); break;
-        case 6: setDesktopMode(!prefs.getBoolean("desktop",false)); break;
-        case 7: developerTools(); break;
-        case 8: blocking=!blocking; prefs.edit().putBoolean("blocking",blocking).apply(); web.reload(); break;
-        case 9: checkUpdate(true); break;
-        case 10:
+        case 6: if (web.getUrl()!=null) share(web.getUrl()); break;
+        case 7: setDesktopMode(!prefs.getBoolean("desktop",false)); break;
+        case 8: developerTools(); break;
+        case 9: blocking=!blocking; prefs.edit().putBoolean("blocking",blocking).apply(); web.reload(); break;
+        case 10: checkUpdate(true); break;
+        case 11:
           boolean visible=aiButton.getVisibility()!=View.VISIBLE;
           aiButton.setVisibility(visible?View.VISIBLE:View.GONE);
           prefs.edit().putBoolean("ai.button",visible).apply();
           break;
-        case 11: new AccountPage(this).show(); break;
+        case 12: new AccountPage(this).show(); break;
       }
     }).setNegativeButton("返回",null).show();
   }
@@ -1075,6 +1095,34 @@ public class MainActivity extends Activity {
 
   void provider() { serviceSettings(false); }
 
+  void sandboxSettings() {
+    if (!Cloud.loggedIn(this)) {
+      new AlertDialog.Builder(this).setTitle("沙盒连接")
+          .setMessage("登录 auv 账号后才能使用隔离沙盒。")
+          .setPositiveButton("账号",(d,w) -> new AccountPage(this).show())
+          .setNegativeButton("关闭",null).show();
+      return;
+    }
+    CheckBox enabled = new CheckBox(this);
+    enabled.setText("允许 AI 在对话中调用 Python 沙盒");
+    enabled.setChecked(prefs.getBoolean("sandbox.enabled", true));
+    LinearLayout panel = form();
+    panel.addView(enabled);
+    TextView info = tv("每个任务独立容器；默认断网。可附加最多 5 个文件（总计 512 KB），代码最多运行 8 秒，产物总计 1 MB。服务端未安装 Docker 时会拒绝执行。\n\n沙盒连接到当前 auv-cloud 服务，使用当前账号登录令牌。上传文件只在 AI 实际调用沙盒时发送。");
+    info.setTextSize(13);
+    info.setPadding(dp(4),dp(8),dp(4),dp(8));
+    panel.addView(info);
+    new AlertDialog.Builder(this).setTitle("沙盒连接").setView(panel)
+        .setPositiveButton("保存",(d,w) -> {
+          prefs.edit().putBoolean("sandbox.enabled",enabled.isChecked()).apply();
+          message(enabled.isChecked()?"沙盒已连接到 auv-cloud":"沙盒工具已关闭");
+        }).setNeutralButton("测试连接",(d,w) -> request(() -> {
+          org.json.JSONArray none = new org.json.JSONArray();
+          return SandboxClient.run(this,"print('sandbox-ready')",none);
+        }, result -> message("沙盒可用 · " + result.optString("stdout").trim()),
+            error -> message("沙盒连接失败：" + error))).setNegativeButton("关闭",null).show();
+  }
+
   void mcpServers() {
     java.util.List<McpHub.Server> list = McpHub.load(prefs);
     AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("MCP 服务器");
@@ -1229,15 +1277,17 @@ public class MainActivity extends Activity {
   }
 
   void showTools(String unused,JSONArray tools) {
-    String[] names=new String[tools.length()];
-    for (int i=0;i<names.length;i++) {
+    String[] names=new String[tools.length()+1];
+    for (int i=0;i<tools.length();i++) {
       JSONObject tool=tools.optJSONObject(i);
       names[i]=(tool.optString("server","")+" · "+tool.optString("name"));
     }
-    AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("MCP 工具").setNegativeButton("关闭",null);
-    if (names.length==0) dialog.setMessage("服务没有提供工具");
-    else dialog.setItems(names,(d,w) -> toolDetails(tools.optJSONObject(w)));
-    dialog.show();
+    names[tools.length()]="沙盒连接 · Python 沙盒";
+    new AlertDialog.Builder(this).setTitle("MCP 工具").setNegativeButton("关闭",null)
+        .setItems(names,(d,w) -> {
+          if (w==tools.length()) sandboxSettings();
+          else toolDetails(tools.optJSONObject(w));
+        }).show();
   }
 
   void toolDetails(JSONObject tool) {

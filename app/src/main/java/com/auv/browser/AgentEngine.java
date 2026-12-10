@@ -35,6 +35,7 @@ final class AgentEngine {
     default void step(String text) {}
     void image(String path);
     default void video(String path) { image(path); }
+    default void artifact(String name, String path, int size) {}
     void finished();
     void failed(String message);
     void toast(String message);
@@ -53,6 +54,8 @@ final class AgentEngine {
   private final Map<String, ServiceClient.Mcp> live = new LinkedHashMap<>();
   private final Map<String, String[]> mcpRoute = new LinkedHashMap<>();
   private final JSONArray todos = new JSONArray();
+  private final JSONArray sandboxFiles = new JSONArray();
+  private final List<File> sandboxArtifacts = new ArrayList<>();
   private volatile boolean stopped;
 
   boolean webEnabled = true;
@@ -81,6 +84,21 @@ final class AgentEngine {
     while (history.length() > 0) history.remove(0);
     while (todos.length() > 0) todos.remove(0);
   }
+
+  void addSandboxFile(String name, byte[] data) throws Exception {
+    if (data.length > 512 * 1024 || sandboxFiles.length() >= 5) throw new IllegalArgumentException("最多 5 个文件，总大小 512 KB");
+    int total = data.length;
+    for (int i=0;i<sandboxFiles.length();i++) total += android.util.Base64.decode(sandboxFiles.getJSONObject(i).getString("data"), android.util.Base64.DEFAULT).length;
+    if (total > 512 * 1024) throw new IllegalArgumentException("附件总大小不能超过 512 KB");
+    String safe = name == null ? "file" : name.replaceAll("[^A-Za-z0-9_.-]", "_");
+    if (safe.isEmpty() || safe.equals(".") || safe.equals("..")) safe = "file";
+    sandboxFiles.put(new JSONObject().put("name",safe).put("data",android.util.Base64.encodeToString(data,android.util.Base64.NO_WRAP)));
+  }
+
+  void clearSandboxFiles() { while (sandboxFiles.length() > 0) sandboxFiles.remove(0); }
+  void clearSandboxArtifacts() { for (File f : sandboxArtifacts) try { f.delete(); } catch (Exception ignored) {} sandboxArtifacts.clear(); }
+  boolean hasSandboxFiles() { return sandboxFiles.length() > 0; }
+  int sandboxFileCount() { return sandboxFiles.length(); }
 
   void submit(String text) {
     stopped = false;
@@ -127,6 +145,12 @@ final class AgentEngine {
     JSONArray tools = new JSONArray();
     buildTools(tools);
     if (mcpEnabled) attachMcp(tools);
+    if (Cloud.loggedIn(app) && app.prefs.getBoolean("sandbox.enabled",true)) {
+      JSONObject schema = two("code","string","Python 代码","use_files","boolean","是否使用本轮对话框已附加文件");
+      schema.put("required",new JSONArray().put("code"));
+      add(tools, "python_sandbox", "在用户隔离的 Python 容器中运行代码。只能读入已附加文件；产物写入 /out。必须先说明会执行的代码行为。",
+          schema);
+    }
 
     current = this;
     AgentService.start(app, "AI 正在分析…");
@@ -334,6 +358,7 @@ final class AgentEngine {
         + "· 生图/生视频失败时，把工具返回里的真实报错（哪条路径、什么 HTTP 码、服务端说了什么）原样告诉用户，不要只说“接口不可用”。\n"
         + "· 名称以 mcp_ 开头的工具来自用户自己连接的 MCP 服务（比如手机上的 MT 管理器），可直接调用；"
         + "不知道参数就先调一次，返回结构会告诉你字段。\n"
+        + "· python_sandbox 只在用户请求需要运行代码/处理已附加文件时调用；先简述代码用途。只有 use_files=true 时才读取本轮附件；输入只读，产物写 /out，完成后告知用户对话框里的保存按钮。\n"
         + "· MCP 返回的 JSON 是给你解析的数据，不要原样粘贴到回答里，只提炼结论。\n"
         + "· 每步只做一个动作，做完立刻看返回，再决定下一步。不要连续盲调同一个工具。\n"
         + "· 只用完成当前请求必需的工具有：用户没要求图片就不要 image_generate，没要求视频就不要 video_generate，没要求截图就不要 screenshot。\n"
@@ -553,10 +578,31 @@ final class AgentEngine {
       case "image_generate": return imageGenerate(a.getString("prompt"), a.optString("size", ""));
       case "video_generate": return videoGenerate(a.getString("prompt"), a.optString("size", ""), a.optString("seconds", ""));
       case "save_text": return saveText(a.getString("filename"), a.optString("content", ""));
+      case "python_sandbox": return pythonSandbox(a);
       case "clipboard_write": return clipboard(a.getString("text"));
       case "notify": sink.toast(a.optString("text", "")); return "已提示用户";
       default: return "未知工具：" + name;
     }
+  }
+
+  private String pythonSandbox(JSONObject args) throws Exception {
+    if (!Cloud.loggedIn(app)) throw new IllegalStateException("请先登录 auv 账号");
+    if (!app.prefs.getBoolean("sandbox.enabled",true)) throw new IllegalStateException("请先在设置里的沙盒连接启用沙盒");
+    JSONArray files = args.optBoolean("use_files",false) ? sandboxFiles : new JSONArray();
+    if (files.length() > 0) sink.line("tool","将本轮选择的附件发送到登录账号隔离沙盒执行");
+    JSONObject result = SandboxClient.run(app,args.optString("code",""),files);
+    JSONArray artifacts = result.optJSONArray("artifacts");
+    if (artifacts != null) for (int i=0;i<artifacts.length();i++) {
+      JSONObject item = artifacts.getJSONObject(i);
+      byte[] data = android.util.Base64.decode(item.getString("data"),android.util.Base64.DEFAULT);
+      File file = new File(app.getCacheDir(),"sandbox-" + System.currentTimeMillis() + "-" + item.getString("name"));
+      try (OutputStream out = new FileOutputStream(file)) { out.write(data); }
+      sandboxArtifacts.add(file);
+      sink.artifact(item.getString("name"),file.getAbsolutePath(),data.length);
+    }
+    return "task_id=" + result.optString("task_id") + "\\nexit_code=" + result.optInt("exit_code")
+        + "\\nstdout:\\n" + result.optString("stdout") + "\\nstderr:\\n" + result.optString("stderr")
+        + "\\nartifacts=" + (artifacts == null ? 0 : artifacts.length());
   }
 
   private String callMcp(String alias, JSONObject args) throws Exception {
