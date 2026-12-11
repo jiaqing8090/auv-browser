@@ -1108,13 +1108,14 @@ public class MainActivity extends Activity {
     enabled.setChecked(prefs.getBoolean("sandbox.enabled", true));
     LinearLayout panel = form();
     panel.addView(enabled);
-    TextView info = tv("每个任务独立容器；默认断网。可附加最多 5 个文件（总计 512 KB），代码最多运行 8 秒，产物总计 1 MB。服务端未安装 Docker 时会拒绝执行。\n\n沙盒连接到当前 auv-cloud 服务，使用当前账号登录令牌。上传文件只在 AI 实际调用沙盒时发送。");
+    TextView info = tv("每个任务独立容器，默认断网。附件数量、总大小、运行时长和产物空间由管理员后台统一设置。服务端未安装容器运行时或镜像时会拒绝执行。\n\n沙盒连接到当前 auv-cloud 服务，使用当前账号登录令牌。上传文件只在 AI 实际调用沙盒时发送。");
     info.setTextSize(13);
     info.setPadding(dp(4),dp(8),dp(4),dp(8));
     panel.addView(info);
     new AlertDialog.Builder(this).setTitle("沙盒连接").setView(panel)
         .setPositiveButton("保存",(d,w) -> {
           prefs.edit().putBoolean("sandbox.enabled",enabled.isChecked()).apply();
+          if (agentPanel != null) agentPanel.setSandboxEnabled(enabled.isChecked());
           message(enabled.isChecked()?"沙盒已连接到 auv-cloud":"沙盒工具已关闭");
         }).setNeutralButton("测试连接",(d,w) -> request(() -> {
           org.json.JSONArray none = new org.json.JSONArray();

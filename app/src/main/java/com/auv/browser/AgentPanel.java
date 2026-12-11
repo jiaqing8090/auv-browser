@@ -31,6 +31,7 @@ final class AgentPanel implements AgentEngine.Sink {
   private final CheckBox webToggle;
   private final CheckBox mcpToggle;
   private final CheckBox visionToggle;
+  private final CheckBox sandboxToggle;
   private final AgentEngine engine;
   private final LinearLayout column;
   private FrameLayout.LayoutParams sheetParams;
@@ -151,9 +152,25 @@ final class AgentPanel implements AgentEngine.Sink {
     visionToggle.setTextSize(12);
     visionToggle.setChecked(true);
     visionToggle.setTextColor(0xff235e51);
+    sandboxToggle = new CheckBox(app);
+    sandboxToggle.setText("沙盒");
+    sandboxToggle.setTextSize(12);
+    sandboxToggle.setTextColor(0xff235e51);
+    sandboxToggle.setChecked(Cloud.loggedIn(app) && app.prefs.getBoolean("sandbox.enabled", true));
+    sandboxToggle.setOnCheckedChangeListener((button, checked) -> {
+      if (checked && !Cloud.loggedIn(app)) {
+        button.setChecked(false);
+        app.message("登录 auv 账号后才能使用沙盒");
+      } else if (checked) {
+        app.prefs.edit().putBoolean("sandbox.enabled", true).apply();
+      } else {
+        app.prefs.edit().putBoolean("sandbox.enabled", false).apply();
+      }
+    });
     switches.addView(webToggle, new LinearLayout.LayoutParams(0, -2, 1));
     switches.addView(mcpToggle, new LinearLayout.LayoutParams(0, -2, 1));
     switches.addView(visionToggle, new LinearLayout.LayoutParams(0, -2, 1));
+    switches.addView(sandboxToggle, new LinearLayout.LayoutParams(0, -2, 1));
     column.addView(switches);
 
     scroll = new ScrollView(app);
@@ -189,7 +206,7 @@ final class AgentPanel implements AgentEngine.Sink {
     inputRow.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
     attach = app.control("＋", "附加沙盒输入文件", () -> {
       if (!Cloud.loggedIn(app)) { app.message("请先登录 auv 账号"); return; }
-      if (!app.prefs.getBoolean("sandbox.enabled",true)) { app.message("请先在设置里的沙盒连接启用沙盒"); return; }
+      if (!sandboxToggle.isChecked()) { app.message("请先勾选 AI 面板里的沙盒开关"); return; }
       app.pickSandboxFile();
     });
     LinearLayout.LayoutParams attachParams = new LinearLayout.LayoutParams(app.dp(44),app.dp(44));
@@ -295,7 +312,12 @@ final class AgentPanel implements AgentEngine.Sink {
     engine.webEnabled = webToggle.isChecked();
     engine.mcpEnabled = mcpToggle.isChecked();
     engine.visionEnabled = visionToggle.isChecked();
+    engine.sandboxEnabled = sandboxToggle.isChecked();
     engine.submit(text);
+  }
+
+  void setSandboxEnabled(boolean enabled) {
+    sandboxToggle.setChecked(enabled && Cloud.loggedIn(app));
   }
 
   void addSandboxFile(Uri uri) {
@@ -307,7 +329,7 @@ final class AgentPanel implements AgentEngine.Sink {
       try (java.io.InputStream in=app.getContentResolver().openInputStream(uri)) {
         if(in==null) throw new java.io.IOException("无法读取文件");
         byte[] buf=new byte[8192]; int n;
-        while((n=in.read(buf))>=0) { if(out.size()+n>512*1024) throw new java.io.IOException("文件超过 512 KB"); out.write(buf,0,n); }
+        while((n=in.read(buf))>=0) { if(out.size()+n>20*1024*1024) throw new java.io.IOException("单个文件超过 20 MB"); out.write(buf,0,n); }
       }
       engine.addSandboxFile(name,out.toByteArray());
       attachmentStatus.setText("沙盒附件："+engine.sandboxFileCount()+" 个 · 点＋继续添加 · 点此清除");

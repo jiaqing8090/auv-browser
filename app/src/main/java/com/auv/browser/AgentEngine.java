@@ -61,6 +61,7 @@ final class AgentEngine {
   boolean webEnabled = true;
   boolean mcpEnabled = true;
   boolean visionEnabled = true;
+  boolean sandboxEnabled = false;
 
   AgentEngine(MainActivity app, Sink sink) {
     this.app = app;
@@ -86,10 +87,10 @@ final class AgentEngine {
   }
 
   void addSandboxFile(String name, byte[] data) throws Exception {
-    if (data.length > 512 * 1024 || sandboxFiles.length() >= 5) throw new IllegalArgumentException("最多 5 个文件，总大小 512 KB");
+    if (data.length > 20 * 1024 * 1024 || sandboxFiles.length() >= 10) throw new IllegalArgumentException("最多 10 个文件，总大小 20 MB");
     int total = data.length;
     for (int i=0;i<sandboxFiles.length();i++) total += android.util.Base64.decode(sandboxFiles.getJSONObject(i).getString("data"), android.util.Base64.DEFAULT).length;
-    if (total > 512 * 1024) throw new IllegalArgumentException("附件总大小不能超过 512 KB");
+    if (total > 20 * 1024 * 1024) throw new IllegalArgumentException("附件总大小不能超过 20 MB");
     String safe = name == null ? "file" : name.replaceAll("[^A-Za-z0-9_.-]", "_");
     if (safe.isEmpty() || safe.equals(".") || safe.equals("..")) safe = "file";
     sandboxFiles.put(new JSONObject().put("name",safe).put("data",android.util.Base64.encodeToString(data,android.util.Base64.NO_WRAP)));
@@ -145,7 +146,7 @@ final class AgentEngine {
     JSONArray tools = new JSONArray();
     buildTools(tools);
     if (mcpEnabled) attachMcp(tools);
-    if (Cloud.loggedIn(app) && app.prefs.getBoolean("sandbox.enabled",true)) {
+    if (Cloud.loggedIn(app) && sandboxEnabled) {
       JSONObject schema = two("code","string","Python 代码","use_files","boolean","是否使用本轮对话框已附加文件");
       schema.put("required",new JSONArray().put("code"));
       add(tools, "python_sandbox", "在用户隔离的 Python 容器中运行代码。只能读入已附加文件；产物写入 /out。必须先说明会执行的代码行为。",
@@ -587,7 +588,7 @@ final class AgentEngine {
 
   private String pythonSandbox(JSONObject args) throws Exception {
     if (!Cloud.loggedIn(app)) throw new IllegalStateException("请先登录 auv 账号");
-    if (!app.prefs.getBoolean("sandbox.enabled",true)) throw new IllegalStateException("请先在设置里的沙盒连接启用沙盒");
+    if (!sandboxEnabled) throw new IllegalStateException("请先勾选 AI 面板里的沙盒开关");
     JSONArray files = args.optBoolean("use_files",false) ? sandboxFiles : new JSONArray();
     if (files.length() > 0) sink.line("tool","将本轮选择的附件发送到登录账号隔离沙盒执行");
     JSONObject result = SandboxClient.run(app,args.optString("code",""),files);

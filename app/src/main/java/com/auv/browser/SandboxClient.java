@@ -31,7 +31,7 @@ final class SandboxClient {
         try (InputStream in = stream) {
           byte[] buf = new byte[8192]; int n;
           while ((n = in.read(buf)) >= 0) {
-            if (raw.size() + n > 2_000_000) throw new IOException("沙盒响应过大");
+            if (raw.size() + n > 64_000_000) throw new IOException("沙盒响应超过 64 MB");
             raw.write(buf, 0, n);
           }
         }
