@@ -118,6 +118,10 @@ def init_db():
         conn.execute("INSERT OR IGNORE INTO app_meta(k,v,updated) VALUES('sandbox.enabled','1',?)", (int(time.time()),))
         conn.execute("INSERT OR IGNORE INTO app_meta(k,v,updated) VALUES('sandbox.image',?,?)",
                      (sandbox.IMAGE, int(time.time())))
+        for key, value in (("sandbox.max_files", "10"), ("sandbox.max_upload_mb", "20"),
+                           ("sandbox.timeout", "60"), ("sandbox.max_artifact_mb", "20")):
+            conn.execute("INSERT OR IGNORE INTO app_meta(k,v,updated) VALUES(?,?,?)",
+                         (key, value, int(time.time())))
 
 
 def hash_pw(password, salt):
@@ -195,13 +199,24 @@ def decode_sponsor_qr(raw):
     return data
 
 
+def _bounded_int(value, minimum, maximum, label):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(label + "必须为整数")
+    if not minimum <= number <= maximum:
+        raise ValueError(label + "必须在 %d 到 %d 之间" % (minimum, maximum))
+    return number
+
+
 def sandbox_settings():
     with _db_lock, db() as conn:
-        rows = dict(conn.execute("SELECT k,v FROM app_meta WHERE k IN ('sandbox.enabled','sandbox.image')").fetchall())
+        rows = dict(conn.execute("SELECT k,v FROM app_meta WHERE k LIKE 'sandbox.%'").fetchall())
     enabled = rows.get("sandbox.enabled", "1") == "1"
     image = rows.get("sandbox.image", sandbox.IMAGE)
     sandbox.ENABLED = enabled
     sandbox.IMAGE = image
+    sandbox.configure(rows)
     runtime = sandbox.runtime_command()
     image_present = False
     error = ""
@@ -215,6 +230,8 @@ def sandbox_settings():
     else:
         error = "服务器未安装 Podman 或 Docker"
     return {"enabled": enabled, "image": image, "runtime": runtime or "", "image_present": image_present,
+            "max_files": sandbox.MAX_FILES, "max_upload_mb": sandbox.MAX_FILE_BYTES // (1024 * 1024),
+            "timeout": sandbox.TIMEOUT, "max_artifact_mb": sandbox.MAX_ARTIFACT_BYTES // (1024 * 1024),
             "available": enabled and image_present and bool(runtime), "error": error}
 
 
@@ -223,14 +240,22 @@ def save_sandbox_settings(body):
     image = str(body.get("image", "")).strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,180}", image):
         raise ValueError("镜像名称格式无效")
+    limits = {
+        "sandbox.max_files": _bounded_int(body.get("max_files", sandbox.MAX_FILES), 1, 50, "文件数量"),
+        "sandbox.max_upload_mb": _bounded_int(body.get("max_upload_mb", sandbox.MAX_FILE_BYTES // (1024 * 1024)), 1, 100, "附件总量（MB）"),
+        "sandbox.timeout": _bounded_int(body.get("timeout", sandbox.TIMEOUT), 1, sandbox.MAX_TIMEOUT, "运行秒数"),
+        "sandbox.max_artifact_mb": _bounded_int(body.get("max_artifact_mb", sandbox.MAX_ARTIFACT_BYTES // (1024 * 1024)), 1, 100, "产物总量（MB）"),
+    }
     now = int(time.time())
+    values = {"sandbox.enabled": "1" if enabled else "0", "sandbox.image": image}
+    values.update({key: str(value) for key, value in limits.items()})
     with _db_lock, db() as conn:
-        for key, value in (("sandbox.enabled", "1" if enabled else "0"), ("sandbox.image", image)):
+        for key, value in values.items():
             conn.execute("INSERT INTO app_meta(k,v,updated) VALUES(?,?,?) "
-                         "ON CONFLICT(k) DO UPDATE SET v=excluded.v,updated=excluded.updated",
-                         (key, value, now))
+                         "ON CONFLICT(k) DO UPDATE SET v=excluded.v,updated=excluded.updated", (key, value, now))
     sandbox.ENABLED = enabled
     sandbox.IMAGE = image
+    sandbox.configure({key: str(value) for key, value in limits.items()})
     return sandbox_settings()
 
 
@@ -680,6 +705,8 @@ td.url{color:var(--mut);word-break:break-all;font-size:12px}
     <p id="sandboxRuntime" style="color:var(--mut);font-size:12px">运行环境状态读取中</p>
     <label><input id="sandboxEnabled" type="checkbox" style="width:auto"> 允许已登录用户调用隔离沙盒</label>
     <label>执行镜像</label><input id="sandboxImage" value="docker.io/library/python:3.12-alpine">
+    <div class="row"><div style="flex:1"><label>最多附件数（1-50）</label><input id="sandboxMaxFiles" type="number" min="1" max="50"></div><div style="flex:1"><label>附件总量 MB（1-100）</label><input id="sandboxUploadMb" type="number" min="1" max="100"></div></div>
+    <div class="row"><div style="flex:1"><label>单次运行秒数（1-300）</label><input id="sandboxTimeout" type="number" min="1" max="300"></div><div style="flex:1"><label>产物总量 MB（1-100）</label><input id="sandboxArtifactMb" type="number" min="1" max="100"></div></div>
     <div class="row"><button onclick="saveSandbox()">保存执行设置</button><button class="ghost" onclick="saveSandbox()">应用镜像</button></div>
     <p id="sandboxPullStatus" role="status"></p>
     <button class="ghost" onclick="pullSandboxPython()">下载 / 更新 Python 镜像</button>
@@ -762,6 +789,10 @@ async function loadSandbox(){
     const d=await call('sandbox',{action:'get'});
     document.getElementById('sandboxEnabled').checked=d.enabled;
     document.getElementById('sandboxImage').value=d.image||'';
+    document.getElementById('sandboxMaxFiles').value=d.max_files||10;
+    document.getElementById('sandboxUploadMb').value=d.max_upload_mb||20;
+    document.getElementById('sandboxTimeout').value=d.timeout||60;
+    document.getElementById('sandboxArtifactMb').value=d.max_artifact_mb||20;
     document.getElementById('sandboxStatus').textContent=d.available?'可运行':'不可运行';
     document.getElementById('sandboxRuntime').textContent='执行器：'+(d.runtime||'未安装')+'；镜像：'+(d.image_present?'已下载':'未下载')+(d.error?'；'+d.error:'');
     document.getElementById('sandboxPullStatus').textContent=d.pull?.message||'';
@@ -800,7 +831,7 @@ function renderMirrors(d){
 async function rootfsAction(action){try{const d=await call('sandbox',{action});document.getElementById('rootfsJob').textContent=d.message||'任务已启动';loadSandbox();}catch(e){err('Rootfs 操作失败：'+e.message)}}
 async function saveMirrors(){try{const mirrors={};for(const c of ['alpine','pip','npm'])mirrors[c]=document.getElementById('mirror-'+c).value;await call('sandbox',{action:'mirrors-save',mirrors});alert('软件源已保存并应用');loadSandbox();}catch(e){err('保存软件源失败：'+e.message)}}
 async function saveSandbox(){
- try{const d=await call('sandbox',{action:'save',enabled:document.getElementById('sandboxEnabled').checked,image:document.getElementById('sandboxImage').value.trim()});
+ try{const d=await call('sandbox',{action:'save',enabled:document.getElementById('sandboxEnabled').checked,image:document.getElementById('sandboxImage').value.trim(),max_files:+document.getElementById('sandboxMaxFiles').value,max_upload_mb:+document.getElementById('sandboxUploadMb').value,timeout:+document.getElementById('sandboxTimeout').value,max_artifact_mb:+document.getElementById('sandboxArtifactMb').value});
  document.getElementById('sandboxStatus').textContent=d.available?'可运行':'不可运行';document.getElementById('sandboxRuntime').textContent='执行器：'+(d.runtime||'未安装')+'；镜像：'+(d.image_present?'已下载':'未下载')+(d.error?'；'+d.error:'');alert('沙盒执行设置已保存');
  }catch(e){err('保存沙盒配置失败：'+e.message)}
 }
@@ -960,9 +991,9 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
-        if self.path == "/api/sandbox/run" and length > 800 * 1024:
-            raise ValueError("沙盒附件和代码请求不能超过 800 KB")
-        if length > 4 * 1024 * 1024:
+        if self.path == "/api/sandbox/run" and length > sandbox.MAX_UPLOAD:
+            raise ValueError("沙盒附件和代码请求超过管理员限额")
+        if length > (sandbox.MAX_UPLOAD if self.path == "/api/sandbox/run" else 4 * 1024 * 1024):
             raise ValueError("请求过大")
         return json.loads(self.rfile.read(length).decode("utf-8") or "{}")
 
