@@ -147,9 +147,10 @@ final class AgentEngine {
     buildTools(tools);
     if (mcpEnabled) attachMcp(tools);
     if (Cloud.loggedIn(app) && sandboxEnabled) {
-      JSONObject schema = two("code","string","Python 代码","use_files","boolean","是否使用本轮对话框已附加文件");
+      JSONObject schema = two("code","string","代码内容","use_files","boolean","是否使用本轮对话框已附加文件");
+      schema.put("properties",schema.getJSONObject("properties").put("runtime",new JSONObject().put("type","string").put("enum",new JSONArray().put("python").put("node").put("java").put("go").put("rust").put("php")).put("description","运行环境，默认 python")));
       schema.put("required",new JSONArray().put("code"));
-      add(tools, "python_sandbox", "在用户隔离的 Python 容器中运行代码。只能读入已附加文件；产物写入 /out。必须先说明会执行的代码行为。",
+      add(tools, "python_sandbox", "在用户隔离容器中运行代码，可选 python/node/java/go/rust/php，默认 python。只能读入已附加文件；产物写入 /out。必须先说明会执行的代码行为。",
           schema);
     }
 
@@ -359,7 +360,7 @@ final class AgentEngine {
         + "· 生图/生视频失败时，把工具返回里的真实报错（哪条路径、什么 HTTP 码、服务端说了什么）原样告诉用户，不要只说“接口不可用”。\n"
         + "· 名称以 mcp_ 开头的工具来自用户自己连接的 MCP 服务（比如手机上的 MT 管理器），可直接调用；"
         + "不知道参数就先调一次，返回结构会告诉你字段。\n"
-        + "· python_sandbox 只在用户请求需要运行代码/处理已附加文件时调用；先简述代码用途。只有 use_files=true 时才读取本轮附件；输入只读，产物写 /out，完成后告知用户对话框里的保存按钮。\n"
+        + "· python_sandbox 工具可选 python/node/java/go/rust/php 运行时；根据代码选择，用户指定则遵从。只在用户请求需要运行代码/处理已附加文件时调用；先简述代码用途。只有 use_files=true 时才读取本轮附件；输入只读，产物写 /out，完成后告知用户对话框里的保存按钮。\n"
         + "· MCP 返回的 JSON 是给你解析的数据，不要原样粘贴到回答里，只提炼结论。\n"
         + "· 每步只做一个动作，做完立刻看返回，再决定下一步。不要连续盲调同一个工具。\n"
         + "· 只用完成当前请求必需的工具有：用户没要求图片就不要 image_generate，没要求视频就不要 video_generate，没要求截图就不要 screenshot。\n"
@@ -591,7 +592,8 @@ final class AgentEngine {
     if (!sandboxEnabled) throw new IllegalStateException("请先勾选 AI 面板里的沙盒开关");
     JSONArray files = args.optBoolean("use_files",false) ? sandboxFiles : new JSONArray();
     if (files.length() > 0) sink.line("tool","将本轮选择的附件发送到登录账号隔离沙盒执行");
-    JSONObject result = SandboxClient.run(app,args.optString("code",""),files);
+    String runtime = args.optString("runtime", "python");
+    JSONObject result = SandboxClient.run(app,args.optString("code",""),files,runtime);
     JSONArray artifacts = result.optJSONArray("artifacts");
     if (artifacts != null) for (int i=0;i<artifacts.length();i++) {
       JSONObject item = artifacts.getJSONObject(i);

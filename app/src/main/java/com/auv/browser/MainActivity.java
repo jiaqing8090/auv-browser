@@ -1119,7 +1119,7 @@ public class MainActivity extends Activity {
           message(enabled.isChecked()?"沙盒已连接到 auv-cloud":"沙盒工具已关闭");
         }).setNeutralButton("测试连接",(d,w) -> request(() -> {
           org.json.JSONArray none = new org.json.JSONArray();
-          return SandboxClient.run(this,"print('sandbox-ready')",none);
+          return SandboxClient.run(this,"print('sandbox-ready')",none,"python");
         }, result -> message("沙盒可用 · " + result.optString("stdout").trim()),
             error -> message("沙盒连接失败：" + error))).setNegativeButton("关闭",null).show();
   }

@@ -9,7 +9,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
 final class SandboxClient {
-  static JSONObject run(Context context, String code, JSONArray files) throws Exception {
+  static JSONObject run(Context context, String code, JSONArray files, String runtime) throws Exception {
     String url = Cloud.base(context) + "/api/sandbox/run";
     HttpURLConnection c = (HttpURLConnection) URI.create(url).toURL().openConnection();
     try {
@@ -20,7 +20,7 @@ final class SandboxClient {
       c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
       c.setRequestProperty("Accept", "application/json");
       c.setRequestProperty("Authorization", "Bearer " + Cloud.token(context));
-      JSONObject body = new JSONObject().put("code", code).put("files", files);
+      JSONObject body = new JSONObject().put("code", code).put("files", files).put("runtime", runtime);
       try (OutputStream out = c.getOutputStream()) {
         out.write(body.toString().getBytes(StandardCharsets.UTF_8));
       }
