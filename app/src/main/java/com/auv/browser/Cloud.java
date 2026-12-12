@@ -171,6 +171,18 @@ final class Cloud {
     return request(c, "/api/me", token(c), null, 15000);
   }
 
+  /** 后台下发的 AI 系统提示词（/api/me 的 ai.system_prompt）；取不到返回空串。 */
+  static String aiPrompt(Context c) {
+    try {
+      JSONObject reply = me(c);
+      JSONObject ai = reply.optJSONObject("ai");
+      if (ai == null) return "";
+      return ai.optString("system_prompt", "");
+    } catch (Exception e) {
+      return "";
+    }
+  }
+
   static JSONObject logout(Context c) {
     try { return request(c, "/api/logout", token(c), new JSONObject(), 10000); }
     catch (Exception e) { return null; }
