@@ -119,7 +119,8 @@ def init_db():
         conn.execute("INSERT OR IGNORE INTO app_meta(k,v,updated) VALUES('sandbox.image',?,?)",
                      (sandbox.IMAGE, int(time.time())))
         for key, value in (("sandbox.max_files", "10"), ("sandbox.max_upload_mb", "20"),
-                           ("sandbox.timeout", "60"), ("sandbox.max_artifact_mb", "20")):
+                           ("sandbox.timeout", "60"), ("sandbox.max_artifact_mb", "20"),
+                           ("sandbox.keep_days", "3")):
             conn.execute("INSERT OR IGNORE INTO app_meta(k,v,updated) VALUES(?,?,?)",
                          (key, value, int(time.time())))
 
@@ -222,7 +223,7 @@ def sandbox_settings():
     error = ""
     if runtime:
         try:
-            image_present = subprocess.run([runtime, "image", "inspect", image], stdout=subprocess.DEVNULL,
+            image_present = subprocess.run(sandbox.engine_cmd(runtime, "image", "inspect", image), stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, timeout=5, check=False,
                 env=sandbox.runtime_env(runtime)).returncode == 0
         except Exception as exc:
@@ -232,7 +233,8 @@ def sandbox_settings():
     return {"enabled": enabled, "image": image, "runtime": runtime or "", "image_present": image_present,
             "max_files": sandbox.MAX_FILES, "max_upload_mb": sandbox.MAX_FILE_BYTES // (1024 * 1024),
             "timeout": sandbox.TIMEOUT, "max_artifact_mb": sandbox.MAX_ARTIFACT_BYTES // (1024 * 1024),
-            "available": enabled and image_present and bool(runtime), "error": error}
+            "keep_days": sandbox.KEEP_DAYS, "available": enabled and image_present and bool(runtime),
+            "error": error}
 
 
 def save_sandbox_settings(body):
@@ -245,6 +247,7 @@ def save_sandbox_settings(body):
         "sandbox.max_upload_mb": _bounded_int(body.get("max_upload_mb", sandbox.MAX_FILE_BYTES // (1024 * 1024)), 1, 100, "附件总量（MB）"),
         "sandbox.timeout": _bounded_int(body.get("timeout", sandbox.TIMEOUT), 1, sandbox.MAX_TIMEOUT, "运行秒数"),
         "sandbox.max_artifact_mb": _bounded_int(body.get("max_artifact_mb", sandbox.MAX_ARTIFACT_BYTES // (1024 * 1024)), 1, 100, "产物总量（MB）"),
+        "sandbox.keep_days": _bounded_int(body.get("keep_days", sandbox.KEEP_DAYS), 1, 30, "残留保留天数"),
     }
     now = int(time.time())
     values = {"sandbox.enabled": "1" if enabled else "0", "sandbox.image": image}
@@ -271,7 +274,7 @@ def pull_sandbox_image():
         try:
             if not runtime:
                 raise RuntimeError("服务器未安装 Podman 或 Docker")
-            proc = subprocess.Popen([runtime, "pull", sandbox.IMAGE], stdout=subprocess.PIPE,
+            proc = subprocess.Popen(sandbox.engine_cmd(runtime, "pull", sandbox.IMAGE), stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, env=sandbox.runtime_env(runtime))
             tail = []
             for line in proc.stdout:
@@ -335,6 +338,8 @@ def sandbox_admin_state():
     with _sandbox_pull_lock:
         state["job"] = dict(_sandbox_job)
     state["runtime_install"] = "目标服务器宿主机需安装 Podman（推荐）或 Docker。镜像归档保存在本项目 sandbox/images/，搬迁时可随项目目录打包。"
+    state["tasks"] = sandbox.usage()
+    state["gc"] = sandbox.gc_state()
     return state
 
 
@@ -355,13 +360,13 @@ def sandbox_project_action(action):
                 raise RuntimeError("目标服务器宿主机未安装 Podman 或 Docker")
             os.makedirs(_SANDBOX_IMAGES, exist_ok=True)
             if action == "export":
-                check = subprocess.run([runtime, "image", "inspect", image], stdout=subprocess.DEVNULL,
+                check = subprocess.run(sandbox.engine_cmd(runtime, "image", "inspect", image), stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL, timeout=10, env=sandbox.runtime_env(runtime))
                 if check.returncode:
                     raise RuntimeError("当前镜像尚未下载，请先点击下载 / 更新镜像")
                 tmp = archive + ".part"
                 with open(tmp, "wb") as f:
-                    proc = subprocess.run([runtime, "save", "--format", "oci-archive", "-o", tmp, image],
+                    proc = subprocess.run(sandbox.engine_cmd(runtime, "save", "--format", "oci-archive", "-o", tmp, image),
                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800,
                                           env=sandbox.runtime_env(runtime))
                 if proc.returncode:
@@ -371,7 +376,7 @@ def sandbox_project_action(action):
             elif action == "import":
                 if not os.path.isfile(archive):
                     raise RuntimeError("项目目录中没有该镜像归档：" + os.path.relpath(archive, os.path.dirname(os.path.abspath(__file__))))
-                proc = subprocess.run([runtime, "load", "-i", archive], stdout=subprocess.PIPE,
+                proc = subprocess.run(sandbox.engine_cmd(runtime, "load", "-i", archive), stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT, timeout=1800, env=sandbox.runtime_env(runtime))
                 if proc.returncode:
                     raise RuntimeError("镜像载入失败：" + proc.stdout.decode("utf-8", "replace")[-700:])
@@ -707,7 +712,9 @@ td.url{color:var(--mut);word-break:break-all;font-size:12px}
     <label>执行镜像</label><input id="sandboxImage" value="docker.io/library/python:3.12-alpine">
     <div class="row"><div style="flex:1"><label>最多附件数（1-50）</label><input id="sandboxMaxFiles" type="number" min="1" max="50"></div><div style="flex:1"><label>附件总量 MB（1-100）</label><input id="sandboxUploadMb" type="number" min="1" max="100"></div></div>
     <div class="row"><div style="flex:1"><label>单次运行秒数（1-300）</label><input id="sandboxTimeout" type="number" min="1" max="300"></div><div style="flex:1"><label>产物总量 MB（1-100）</label><input id="sandboxArtifactMb" type="number" min="1" max="100"></div></div>
-    <div class="row"><button onclick="saveSandbox()">保存执行设置</button><button class="ghost" onclick="saveSandbox()">应用镜像</button></div>
+    <div class="row"><div style="flex:1"><label>残留自动清理（天，1-30）</label><input id="sandboxKeepDays" type="number" min="1" max="30"></div><div style="flex:1"><label>任务目录残留</label><div id="sandboxUsage" style="color:var(--mut);font-size:12px">读取中</div></div></div>
+    <div class="row"><button onclick="saveSandbox()">保存执行设置</button><button class="ghost" onclick="saveSandbox()">应用镜像</button><button class="ghost" onclick="runSandboxGc()">立即清理残留</button></div>
+    <p id="sandboxGcStatus" role="status"></p>
     <p id="sandboxPullStatus" role="status"></p>
     <button class="ghost" onclick="pullSandboxPython()">下载 / 更新 Python 镜像</button>
     <b>语言运行时镜像</b><p style="color:var(--mut);font-size:12px">每种语言单独拉取。任务仍使用独立容器、禁网和资源限额；Go、Rust、Java 编译运行需要额外存储空间。</p>
@@ -784,6 +791,15 @@ async function setup(){
   try{ await call('password', {password:a}); enter(); }catch(e){ err(e.message); }
 }
 let rootfsState=null;
+function fmtBytes(n){n=+n||0;if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB';}
+async function runSandboxGc(){
+ try{
+  document.getElementById('sandboxGcStatus').textContent='清理中…';
+  const d=await call('sandbox',{action:'gc'});
+  document.getElementById('sandboxGcStatus').textContent=d.busy?d.message:('清理完成：删除 '+d.containers.length+' 个残留容器、'+d.dirs.length+' 个目录，释放 '+fmtBytes(d.bytes_freed)+((d.errors||[]).length?'；'+d.errors.length+' 项失败':''));
+  loadSandbox();
+ }catch(e){document.getElementById('sandboxGcStatus').textContent='清理失败：'+(e.message||e);}
+}
 async function loadSandbox(){
   try{
     const d=await call('sandbox',{action:'get'});
@@ -793,6 +809,9 @@ async function loadSandbox(){
     document.getElementById('sandboxUploadMb').value=d.max_upload_mb||20;
     document.getElementById('sandboxTimeout').value=d.timeout||60;
     document.getElementById('sandboxArtifactMb').value=d.max_artifact_mb||20;
+    document.getElementById('sandboxKeepDays').value=d.keep_days||3;
+    document.getElementById('sandboxUsage').textContent=(d.tasks?d.tasks.dirs+' 个目录 · '+fmtBytes(d.tasks.bytes):'—');
+    if(d.gc?.last)document.getElementById('sandboxGcStatus').textContent='上次清理：'+new Date(d.gc.last*1000).toLocaleString()+(d.gc.result&&d.gc.result.errors?.length?'（有 '+d.gc.result.errors.length+' 项失败）':'（成功）');
     document.getElementById('sandboxStatus').textContent=d.available?'可运行':'不可运行';
     document.getElementById('sandboxRuntime').textContent='执行器：'+(d.runtime||'未安装')+'；镜像：'+(d.image_present?'已下载':'未下载')+(d.error?'；'+d.error:'');
     document.getElementById('sandboxPullStatus').textContent=d.pull?.message||'';
@@ -831,7 +850,7 @@ function renderMirrors(d){
 async function rootfsAction(action){try{const d=await call('sandbox',{action});document.getElementById('rootfsJob').textContent=d.message||'任务已启动';loadSandbox();}catch(e){err('Rootfs 操作失败：'+e.message)}}
 async function saveMirrors(){try{const mirrors={};for(const c of ['alpine','pip','npm'])mirrors[c]=document.getElementById('mirror-'+c).value;await call('sandbox',{action:'mirrors-save',mirrors});alert('软件源已保存并应用');loadSandbox();}catch(e){err('保存软件源失败：'+e.message)}}
 async function saveSandbox(){
- try{const d=await call('sandbox',{action:'save',enabled:document.getElementById('sandboxEnabled').checked,image:document.getElementById('sandboxImage').value.trim(),max_files:+document.getElementById('sandboxMaxFiles').value,max_upload_mb:+document.getElementById('sandboxUploadMb').value,timeout:+document.getElementById('sandboxTimeout').value,max_artifact_mb:+document.getElementById('sandboxArtifactMb').value});
+ try{const d=await call('sandbox',{action:'save',enabled:document.getElementById('sandboxEnabled').checked,image:document.getElementById('sandboxImage').value.trim(),max_files:+document.getElementById('sandboxMaxFiles').value,max_upload_mb:+document.getElementById('sandboxUploadMb').value,timeout:+document.getElementById('sandboxTimeout').value,max_artifact_mb:+document.getElementById('sandboxArtifactMb').value,keep_days:+document.getElementById('sandboxKeepDays').value});
  document.getElementById('sandboxStatus').textContent=d.available?'可运行':'不可运行';document.getElementById('sandboxRuntime').textContent='执行器：'+(d.runtime||'未安装')+'；镜像：'+(d.image_present?'已下载':'未下载')+(d.error?'；'+d.error:'');alert('沙盒执行设置已保存');
  }catch(e){err('保存沙盒配置失败：'+e.message)}
 }
@@ -1123,7 +1142,7 @@ class Handler(BaseHTTPRequestHandler):
                         image_row = conn.execute("SELECT v FROM app_meta WHERE k='sandbox.image'").fetchone()
                     if image_row:
                         sandbox.IMAGE = image_row[0]
-                    result = sandbox.run(body.get("code"), body.get("files", []), body.get("runtime", "python"))
+                    result = sandbox.run(body.get("code"), body.get("files", []), body.get("runtime", "auto"))
                 except ValueError as exc:
                     self._send(400, {"error": str(exc)})
                     return
@@ -1159,6 +1178,8 @@ class Handler(BaseHTTPRequestHandler):
                         result = {"message": rootfs_env.import_archive(selected)}
                     elif action == "export":
                         result = {"message": rootfs_env.export_archive()}
+                    elif action == "gc":
+                        result = sandbox.gc(reason="manual")
                     elif action == "mirrors-save":
                         selected = rootfs_env.validate_mirrors(body.get("mirrors", {}))
                         now = int(time.time())
@@ -1216,6 +1237,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     init_db()
+    sandbox.configure({})
+    threading.Thread(target=sandbox.startup_reap, name="sandbox-reap", daemon=True).start()
+    sandbox.start_maintenance()
     print("auv-cloud 监听 0.0.0.0:%d · 数据库 %s" % (PORT, DB_PATH), flush=True)
     print("AI %s · 环境管理令牌 %s · 后台口令 %s" % (
         "开启" if AI_ENABLED else "关闭",
