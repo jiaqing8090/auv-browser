@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.20
+
+- AI 面板新增沙盒运行环境选择：自动、Python、Node.js、Java、Go、Rust、PHP；明确选择时客户端强制传对应 runtime，避免落回 Python
+
 ## 0.7.19
 
 - 沙盒自动环境不再静默退回 Python；模型需明确声明语言，服务端对常见代码语法做保守识别，无法判断时提示选择环境
