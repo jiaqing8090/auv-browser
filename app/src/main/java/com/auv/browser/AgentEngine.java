@@ -149,7 +149,7 @@ final class AgentEngine {
     if (mcpEnabled) attachMcp(tools);
     if (Cloud.loggedIn(app) && sandboxEnabled) {
       JSONObject schema = two("code","string","代码内容","use_files","boolean","是否使用本轮对话框已附加文件");
-      schema.put("properties",schema.getJSONObject("properties").put("runtime",new JSONObject().put("type","string").put("enum",new JSONArray().put("python").put("node").put("java").put("go").put("rust").put("php")).put("description","用户指定运行环境时必须使用该环境；否则按代码语言选择")));
+      schema.put("properties",schema.getJSONObject("properties").put("runtime",new JSONObject().put("type","string").put("enum",new JSONArray().put("python").put("node").put("java").put("go").put("rust").put("php").put("android")).put("description","用户指定运行环境时必须使用该环境；否则按代码语言选择。打 APK 用 android（写 build.sh 或带 AndroidManifest.xml，系统会自动识别）")));
       schema.put("required",new JSONArray().put("code"));
       add(tools, "python_sandbox", "在用户隔离容器中运行代码，可选 python/node/java/go/rust/php。必须按代码语言明确传 runtime，不能假定未指定就是 Python。只能读入已附加文件；产物写入 /out。必须先说明会执行的代码行为。",
           schema);
