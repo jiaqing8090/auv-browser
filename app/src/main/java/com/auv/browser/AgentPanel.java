@@ -16,6 +16,8 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.ArrayAdapter;
 import android.widget.TextView;
 
 /** Agent 面板：对话 + 动作日志 + 图片预览。 */
@@ -32,6 +34,7 @@ final class AgentPanel implements AgentEngine.Sink {
   private final CheckBox mcpToggle;
   private final CheckBox visionToggle;
   private final CheckBox sandboxToggle;
+  private final Spinner sandboxRuntime;
   private final AgentEngine engine;
   private final LinearLayout column;
   private FrameLayout.LayoutParams sheetParams;
@@ -173,6 +176,21 @@ final class AgentPanel implements AgentEngine.Sink {
     switches.addView(sandboxToggle, new LinearLayout.LayoutParams(0, -2, 1));
     column.addView(switches);
 
+    sandboxRuntime = new Spinner(app);
+    String[] runtimeLabels = {"环境：自动", "Python", "Node.js", "Java", "Go", "Rust", "PHP"};
+    String[] runtimeValues = {"auto", "python", "node", "java", "go", "rust", "php"};
+    ArrayAdapter<String> runtimeAdapter = new ArrayAdapter<>(app, android.R.layout.simple_spinner_item, runtimeLabels);
+    runtimeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+    sandboxRuntime.setAdapter(runtimeAdapter);
+    sandboxRuntime.setSelection(app.prefs.getInt("sandbox.runtime.index", 0));
+    sandboxRuntime.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+      @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+        app.prefs.edit().putInt("sandbox.runtime.index", position).apply();
+      }
+      @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+    });
+    column.addView(sandboxRuntime, new LinearLayout.LayoutParams(-1, app.dp(40)));
+
     scroll = new ScrollView(app);
     log = new LinearLayout(app);
     log.setOrientation(LinearLayout.VERTICAL);
@@ -313,6 +331,8 @@ final class AgentPanel implements AgentEngine.Sink {
     engine.mcpEnabled = mcpToggle.isChecked();
     engine.visionEnabled = visionToggle.isChecked();
     engine.sandboxEnabled = sandboxToggle.isChecked();
+    String[] runtimeValues = {"auto", "python", "node", "java", "go", "rust", "php"};
+    engine.sandboxRuntime = runtimeValues[Math.max(0, Math.min(sandboxRuntime.getSelectedItemPosition(), runtimeValues.length - 1))];
     engine.submit(text);
   }
 
